@@ -10,7 +10,6 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from enum import Enum
 from typing import Any
-from uuid import uuid4
 
 from pydantic import BaseModel, Field
 
@@ -27,6 +26,7 @@ class AgentType(str, Enum):
     REPORT = "report"
     CONSENSUS = "consensus"
     SCENARIO = "scenario"
+    VERIFY = "verify"
 
 
 class EventType(str, Enum):
@@ -170,8 +170,9 @@ class AgentWaitingData(BaseModel):
 
 class UploadInitRequest(BaseModel):
     """Request to get a pre-signed upload URL from MinIO."""
-    filename: str = Field(max_length=255)
+    filename: str = Field(min_length=1, max_length=255)
     content_type: str = Field(default="application/octet-stream", max_length=128)
+    file_size: int = Field(gt=0)
 
 
 class UploadCompleteRequest(BaseModel):
@@ -183,16 +184,26 @@ class UploadCompleteRequest(BaseModel):
 
 
 class AnalysisStartRequest(BaseModel):
-    """Start a new analysis job."""
-    job_id: str = Field(default_factory=lambda: uuid4().hex)
-    files: list[UploadCompleteRequest]
-    question: str = ""
+    """Start a new case. The server chooses the case id."""
+    files: list[UploadCompleteRequest] = Field(min_length=1)
+    question: str = Field(default="", max_length=2000)
 
 
 class LoginRequest(BaseModel):
     """Login credentials."""
-    username: str
-    password: str
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=256)
+
+
+class NewAccountRequest(BaseModel):
+    """Account creation. The username becomes part of storage paths, so it is strict."""
+    username: str = Field(pattern=r"^[a-z0-9][a-z0-9_.-]{2,31}$")
+    password: str = Field(min_length=10, max_length=72)
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=256)
+    new_password: str = Field(min_length=10, max_length=72)
 
 
 # ── API Response Models ───────────────────────────────────────────────────
@@ -206,10 +217,11 @@ class TokenResponse(BaseModel):
 
 
 class PresignedURLResponse(BaseModel):
-    """Pre-signed URL for direct-to-MinIO upload."""
+    """Form for one direct upload. The storage server enforces key, type and size."""
     upload_url: str
+    fields: dict[str, str]
     object_key: str
-    expires_in: int = 3600
+    expires_in: int
 
 
 class JobResponse(BaseModel):
@@ -222,8 +234,7 @@ class JobResponse(BaseModel):
 class HealthResponse(BaseModel):
     """System health check."""
     status: str
-    version: str = "4.4.0"
-    services: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    services: dict[str, str] = Field(default_factory=dict)
 
 
 class AgentResult(BaseModel):
@@ -234,13 +245,23 @@ class AgentResult(BaseModel):
     entities: list[dict[str, Any]] = Field(default_factory=list)
     relationships: list[dict[str, Any]] = Field(default_factory=list)
     facts: list[str] = Field(default_factory=list)
+    insights: list[dict[str, Any]] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)  # work that was skipped or cut short
     error: str | None = None
 
 
 class PipelineResult(BaseModel):
-    """Full pipeline result."""
+    """Everything a finished case shows."""
     job_id: str
     status: JobStatus
+    evidence: list[dict[str, Any]] = Field(default_factory=list)
+    entities: list[dict[str, Any]] = Field(default_factory=list)
+    relationships: list[dict[str, Any]] = Field(default_factory=list)
+    perspectives: list[dict[str, Any]] = Field(default_factory=list)
+    contradictions: list[dict[str, Any]] = Field(default_factory=list)
+    report: dict[str, Any] | None = None
+    warnings: list[str] = Field(default_factory=list)
+    stages: list[dict[str, Any]] = Field(default_factory=list)
     agents: list[AgentResult] = Field(default_factory=list)
     total_entities: int = 0
     total_relationships: int = 0
@@ -271,10 +292,10 @@ class PersonaInsightEvent(BaseModel):
 
 class ChatRequest(BaseModel):
     """Request to send a question to the ReportAgent or a materialized persona."""
-    job_id: str
-    message: str
-    conversation_id: str | None = None
-    persona_id: str | None = None  # set to interview a graph-entity persona
+    job_id: str = Field(max_length=128)
+    message: str = Field(min_length=1, max_length=4000)
+    conversation_id: str | None = Field(default=None, max_length=64)
+    persona_id: str | None = Field(default=None, max_length=256)  # set to interview a graph-entity persona
 
 
 class ChatResponse(BaseModel):
@@ -306,13 +327,14 @@ class PersonaMaterializeResponse(BaseModel):
 
 class ScenarioRequest(BaseModel):
     """Inject a hypothesis scenario for evaluation."""
-    job_id: str
-    hypothesis: str
+    job_id: str = Field(max_length=128)
+    hypothesis: str = Field(min_length=1, max_length=2000)
 
 
 class ScenarioEvaluation(BaseModel):
     """A single persona's evaluation of a scenario."""
     persona_name: str
+    persona_role: str = ""
     verdict: str  # supports | contradicts | neutral
     reasoning: str
     confidence: float = 0.0
@@ -323,8 +345,8 @@ class ScenarioResult(BaseModel):
     scenario_id: str
     hypothesis: str
     evaluations: list[ScenarioEvaluation] = Field(default_factory=list)
-    new_entities: list[GraphNodeEvent] = Field(default_factory=list)
-    new_edges: list[GraphEdgeEvent] = Field(default_factory=list)
+    new_entities: list[dict] = Field(default_factory=list)
+    new_edges: list[dict] = Field(default_factory=list)
     removed_entities: list[dict] = Field(default_factory=list)
     removed_edges: list[dict] = Field(default_factory=list)
     consensus_verdict: str = "pending"  # supports | contradicts | neutral | mixed

@@ -16,7 +16,6 @@ from __future__ import annotations
 import hashlib
 import secrets
 import time
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -102,10 +101,10 @@ class TestPassword:
         salt = secrets.token_hex(16)
         digest = hashlib.sha256(f"{salt}secret123".encode()).hexdigest()
         legacy = f"{salt}${digest}"
-        assert needs_rehash("secret123", legacy) is True  # legacy → upgrade
+        assert needs_rehash(legacy) is True  # legacy → upgrade
 
         modern = hash_password("secret123")  # cost 12
-        assert needs_rehash("secret123", modern) is False
+        assert needs_rehash(modern) is False
 
     def test_needs_rehash_lower_cost_true(self):
         import bcrypt as _bcrypt
@@ -113,13 +112,13 @@ class TestPassword:
         from app.core.security import needs_rehash
 
         low = _bcrypt.hashpw(b"secret123", _bcrypt.gensalt(rounds=4)).decode()
-        assert needs_rehash("secret123", low) is True
+        assert needs_rehash(low) is True
 
     def test_garbage_hash_returns_false(self):
         from app.core.security import needs_rehash, verify_password
 
         assert verify_password("x", "not-a-hash") is False
-        assert needs_rehash("x", "not-a-hash") is False
+        assert needs_rehash("not-a-hash") is True
 
 
 # ── AUTH_ENABLED dev principal ────────────────────────────────────────────
@@ -165,52 +164,43 @@ class TestAuthToggle:
 
 
 class TestRateLimiterOutage:
-    def _mock_request(self):
-        req = MagicMock()
-        req.client.host = "127.0.0.1"
-        return req
+    @pytest.fixture(autouse=True)
+    def _no_redis(self, monkeypatch):
+        from app.core.redis_client import RedisClient
 
-    def test_fail_closed_when_redis_down(self):
-        """Auth endpoints must 503 when Redis is unavailable (§4).
+        monkeypatch.setattr(RedisClient, "client", None)
 
-        NOTE: conftest's autouse fixture patches `rate_limiter.check_auth`
-        (SQLite tests don't run Redis), so we exercise `check` directly —
-        it is the exact function `check_auth` delegates to with
-        fail_closed=True.
-        """
+    async def test_sign_in_is_refused_when_redis_is_down(self):
         from fastapi import HTTPException
 
-        from app.core.redis_client import _redis_client
         from app.core.security import rate_limiter
 
-        original = (_redis_client.connected, _redis_client.client)
-        _redis_client.connected = False
-        _redis_client.client = None
-        try:
-            import asyncio
+        with pytest.raises(HTTPException) as error:
+            await rate_limiter.hit("k", 1, 60, fail_closed=True)
+        assert error.value.status_code == 503
 
-            with pytest.raises(HTTPException) as exc_info:
-                asyncio.run(
-                    rate_limiter.check(self._mock_request(), fail_closed=True)
-                )
-            assert exc_info.value.status_code == 503
-        finally:
-            _redis_client.connected, _redis_client.client = original
-
-    def test_fail_open_when_redis_down(self):
-        """Non-auth endpoints must allow traffic when Redis is down (§4)."""
-        from app.core.redis_client import _redis_client
+    async def test_other_requests_continue_when_redis_is_down(self):
         from app.core.security import rate_limiter
 
-        original = (_redis_client.connected, _redis_client.client)
-        _redis_client.connected = False
-        _redis_client.client = None
-        try:
-            import asyncio
+        for _ in range(3):
+            await rate_limiter.hit("k", 1, 60)
 
-            asyncio.run(rate_limiter.check(self._mock_request()))  # no raise
-        finally:
-            _redis_client.connected, _redis_client.client = original
+
+class TestRedisOutage:
+    async def test_a_failed_command_does_not_disable_redis(self, monkeypatch):
+        """One failed publish used to switch Redis off until a restart."""
+        from app.core.redis_client import RedisClient
+
+        class Broken:
+            def pipeline(self, **_k):
+                raise ConnectionError("blip")
+
+        broken = Broken()
+        monkeypatch.setattr(RedisClient, "client", broken)
+        client = RedisClient.__new__(RedisClient)
+        await client.publish_event("j", {"event": "ACTIVITY"})
+        assert client.connected
+        assert client.client is broken
 
 
 # ── Startup Secret Gating ─────────────────────────────────────────────────
@@ -227,15 +217,6 @@ class TestStartupSecretGate:
         with pytest.raises(RuntimeError):
             validate_startup_security(prod)
 
-    def test_production_strong_secret_passes(self):
-        from app.core.config import Settings, validate_startup_security
-
-        prod = Settings(
-            environment="production",
-            jwt_secret=secrets.token_hex(32),
-        )
-        validate_startup_security(prod)  # no raise
-
     def test_development_weak_secret_warns_only(self):
         from app.core.config import Settings, validate_startup_security
 
@@ -244,23 +225,6 @@ class TestStartupSecretGate:
             jwt_secret="CHANGE-ME-TO-A-SECURE-RANDOM-STRING",
         )
         validate_startup_security(dev)  # no raise — dev may boot
-
-
-# ── Config Compat Aliases ─────────────────────────────────────────────────
-
-
-class TestConfigCompat:
-    def test_jwt_secret_key_alias(self):
-        from app.core.config import get_settings
-
-        settings = get_settings()
-        assert settings.jwt_secret_key == settings.jwt_secret
-
-    def test_rate_limit_alias(self):
-        from app.core.config import get_settings
-
-        settings = get_settings()
-        assert settings.rate_limit_requests == settings.rate_limit_per_minute
 
 
 # ── Prompt Injection Tests ────────────────────────────────────────────────

@@ -60,11 +60,8 @@ async def ensure(
         try:
             existing = await session.get(Conversation, conversation_id)
             if existing is not None:
-                if existing.job_id != job_id:
-                    raise ValueError(
-                        f"Conversation {conversation_id} is bound to job "
-                        f"{existing.job_id}, not {job_id}"
-                    )
+                if existing.job_id != job_id or existing.persona_id != persona_id:
+                    raise ValueError(f"Conversation {conversation_id} is bound to another case")
                 return existing
             conv = Conversation(
                 id=conversation_id, job_id=job_id, persona_id=persona_id
@@ -124,6 +121,22 @@ async def history(conversation_id: str) -> list[dict[str, str]]:
     except Exception as e:
         logger.warning(f"Conversation {conversation_id} history failed (degraded): {e}")
         return []
+
+
+async def latest(job_id: str) -> dict | None:
+    """The newest conversation with the case analyst, to continue after a reload."""
+    try:
+        async with SessionLocal() as session:
+            conv_id = await session.scalar(
+                select(Conversation.id)
+                .where(Conversation.job_id == job_id, Conversation.persona_id.is_(None))
+                .order_by(Conversation.created_at.desc())
+                .limit(1)
+            )
+    except Exception as e:
+        logger.warning(f"Conversation lookup failed (degraded): {e}")
+        return None
+    return {"id": conv_id, "messages": await history(conv_id)} if conv_id else None
 
 
 async def add_message(

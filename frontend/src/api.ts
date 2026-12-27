@@ -1,124 +1,137 @@
-/**
- * CrimeScope — Backend API Client.
- * Thin wrappers over the REST endpoints with typed returns.
- */
-import axios from 'axios'
+/** Talks to the CrimeScope API. The access token lives in memory only. */
+import { ref } from 'vue'
 import { API_BASE_URL } from '@/config'
-import type {
-  TokenResponse,
-  PresignedURLResponse,
-  JobResponse,
-  UploadFile,
-  ChatResponse,
-  PersonaMaterializeResponse,
-} from '@/types'
+import { watchCase } from '@/live'
+import type { CaseSource } from '@/types'
 
-const http = axios.create({ baseURL: API_BASE_URL })
-
-// ── Auth ──────────────────────────────────────────────────────────────────
-
-export async function login(username: string, password: string): Promise<TokenResponse> {
-  const { data } = await http.post<TokenResponse>('/auth/token', { username, password })
-  return data
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message)
+  }
 }
 
-// ── Upload ────────────────────────────────────────────────────────────────
+interface Token { access_token: string; expires_in: number }
 
-export async function presign(
-  token: string,
-  filename: string,
-  contentType: string
-): Promise<PresignedURLResponse> {
-  const { data } = await http.post<PresignedURLResponse>(
-    '/upload/presign',
-    { filename, content_type: contentType },
-    { headers: { Authorization: `Bearer ${token}` } }
-  )
-  return data
+let token = ''
+let refreshing: Promise<boolean> | null = null
+
+export const account = ref<{ username: string; isAdmin: boolean } | null>(null)
+
+function useToken(t: Token) {
+  token = t.access_token
+  const part = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')
+  const claims = JSON.parse(atob(part))
+  account.value = { username: claims.sub, isAdmin: claims.is_admin === true }
 }
 
-export async function uploadFileDirect(
-  presignedUrl: string,
-  file: File,
-  onProgress?: (pct: number) => void
-): Promise<void> {
-  await axios.put(presignedUrl, file, {
-    headers: { 'Content-Type': file.type },
-    onUploadProgress: (e) => {
-      if (onProgress && e.total) onProgress(Math.round((e.loaded / e.total) * 100))
-    },
+function forget() {
+  token = ''
+  account.value = null
+}
+
+async function send<T>(method: string, path: string, body?: unknown): Promise<T> {
+  let response: Response
+  try {
+    response = await fetch(API_BASE_URL + path, {
+      method,
+      credentials: 'include',
+      headers: {
+        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
+  } catch {
+    throw new ApiError('CrimeScope cannot be reached. Check your connection and try again.', 0)
+  }
+  if (response.status === 204) return undefined as T
+  const data = await response.json().catch(() => null)
+  if (response.ok && data !== null) return data
+  const detail = data?.detail
+  if (Array.isArray(detail)) throw new ApiError(detail[0]?.msg ?? 'Some fields are not valid.', response.status)
+  // A page instead of an answer means there is no API at this address.
+  throw new ApiError(typeof detail === 'string' ? detail : 'CrimeScope is not available right now.', response.status)
+}
+
+/** Uses the session cookie to get a new access token. Many callers share one request. */
+export function resume(): Promise<boolean> {
+  refreshing ??= send<Token>('POST', '/auth/refresh')
+    .then((t) => { useToken(t); return true })
+    .catch((e) => {
+      if (e instanceof ApiError && e.status === 401) forget()
+      return false
+    })
+    .finally(() => { refreshing = null })
+  return refreshing
+}
+
+async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  try {
+    return await send<T>(method, path, body)
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 401 && (await resume())) return send<T>(method, path, body)
+    throw e
+  }
+}
+
+export const auth = {
+  config: () => send<{ signup: boolean }>('GET', '/auth/config'),
+  async signIn(username: string, password: string) {
+    useToken(await send<Token>('POST', '/auth/token', { username, password }))
+  },
+  async signUp(username: string, password: string) {
+    useToken(await send<Token>('POST', '/auth/register', { username, password }))
+  },
+  async signOut() {
+    await send('POST', '/auth/logout')
+    forget()
+  },
+  async changePassword(current_password: string, new_password: string) {
+    useToken(await call<Token>('POST', '/auth/password', { current_password, new_password }))
+  },
+  addPerson: (username: string, password: string) => call('POST', '/auth/users', { username, password }),
+}
+
+/** Sends one file straight to storage. fetch cannot report upload progress, XHR can. */
+function upload(url: string, fields: Record<string, string>, file: File, progress: (p: number) => void) {
+  return new Promise<void>((resolve, reject) => {
+    const form = new FormData()
+    for (const [k, v] of Object.entries(fields)) form.append(k, v)
+    form.append('file', file)
+    const xhr = new XMLHttpRequest()
+    const fail = () => reject(new ApiError(`${file.name} could not be uploaded.`, xhr.status))
+    xhr.upload.onprogress = (e) => e.lengthComputable && progress(Math.round((e.loaded / e.total) * 100))
+    xhr.onload = () => (xhr.status >= 200 && xhr.status < 300 ? resolve() : fail())
+    xhr.onerror = fail
+    xhr.open('POST', url)
+    xhr.send(form)
   })
 }
 
-// ── Analysis ──────────────────────────────────────────────────────────────
-
-export async function startAnalysis(
-  token: string,
-  jobId: string,
-  files: UploadFile[],
-  question: string
-): Promise<JobResponse> {
-  const { data } = await http.post<JobResponse>(
-    '/analysis/start',
-    { job_id: jobId, files, question },
-    { headers: { Authorization: `Bearer ${token}` } }
-  )
-  return data
-}
-
-/**
- * Re-run a failed pipeline. POST /analysis/{job_id}/retry takes NO body;
- * valid only when the job status is 'failed' (backend replies 409 otherwise).
- */
-export async function retryAnalysis(token: string, jobId: string): Promise<JobResponse> {
-  const { data } = await http.post<JobResponse>(
-    `/analysis/${jobId}/retry`,
-    undefined,
-    { headers: { Authorization: `Bearer ${token}` } }
-  )
-  return data
-}
-
-// ── Swarm Intelligence ───────────────────────────────────────────────────
-
-/** POST /analysis/{job_id}/personas — materialize graph-entity personas. */
-export async function materializePersonas(
-  token: string,
-  jobId: string
-): Promise<PersonaMaterializeResponse> {
-  const { data } = await http.post<PersonaMaterializeResponse>(
-    `/analysis/${jobId}/personas`,
-    {},
-    { headers: { Authorization: `Bearer ${token}` } }
-  )
-  return data
-}
-
-/** POST /chat — ask the ReportAgent (or a persona) a question. */
-export async function sendChat(
-  token: string,
-  jobId: string,
-  message: string,
-  opts?: { conversationId?: string; personaId?: string }
-): Promise<ChatResponse> {
-  const { data } = await http.post<ChatResponse>(
-    '/chat',
-    {
-      job_id: jobId,
-      message,
-      conversation_id: opts?.conversationId ?? undefined,
-      persona_id: opts?.personaId ?? undefined,
-    },
-    { headers: { Authorization: `Bearer ${token}` } }
-  )
-  return data
-}
-
-/** POST /scenario — inject a "what if" hypothesis for evaluation. */
-export async function injectScenario(token: string, jobId: string, hypothesis: string) {
-  const { data } = await http.post('/scenario',
-    { job_id: jobId, hypothesis },
-    { headers: { Authorization: `Bearer ${token}` } }
-  )
-  return data
+export const apiSource: CaseSource = {
+  list: async () => (await call<{ cases: any[] }>('GET', '/analysis')).cases,
+  get: (id) => call('GET', `/analysis/${id}`),
+  evidence: async (id) => (await call<{ sections: any[] }>('GET', `/analysis/${id}/evidence`)).sections,
+  async start(files, question, progress) {
+    const uploaded = []
+    for (const file of files) {
+      const content_type = file.type || 'application/octet-stream'
+      const form = await call<{ upload_url: string; fields: Record<string, string>; object_key: string }>(
+        'POST', '/upload/presign', { filename: file.name, content_type, file_size: file.size },
+      )
+      await upload(form.upload_url, form.fields, file, (p) => progress(file.name, p))
+      progress(file.name, 100)
+      uploaded.push({ object_key: form.object_key, filename: file.name, content_type })
+    }
+    return (await call<{ job_id: string }>('POST', '/analysis/start', { files: uploaded, question })).job_id
+  },
+  retry: (id) => call('POST', `/analysis/${id}/retry`),
+  remove: (id) => call('DELETE', `/analysis/${id}`),
+  people: async (id) => (await call<{ personas: any[] }>('POST', `/analysis/${id}/personas`)).personas,
+  ask: (id, message, conversation_id, persona_id) =>
+    call('POST', '/chat', { job_id: id, message, conversation_id, persona_id }),
+  whatIf: async (id, hypothesis) =>
+    (await call<{ scenario_id: string }>('POST', '/scenario', { job_id: id, hypothesis })).scenario_id,
+  whatIfResult: (id) => call('GET', `/scenario/${id}`),
+  watch: (id, onEvent, onProblem) => watchCase(id, () => token, resume, onEvent, onProblem),
 }

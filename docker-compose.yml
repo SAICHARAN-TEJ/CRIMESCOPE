@@ -1,132 +1,100 @@
-# CrimeScope v4.4.0 — Production Docker Compose
-# 8 services: API, Worker, Beat, Frontend, Neo4j, Redis, MinIO, Postgres
-# v4.4: Qdrant removed (unused by code), healthchecks env-driven,
-#       Redis durability (noeviction), MinIO image pinned.
+# CrimeScope — the whole stack.
+#
+# Open to the network: the website (FRONTEND_PORT) and evidence uploads (9000).
+# Everything else answers only on this computer.
+
+x-backend: &backend
+  build: ./backend
+  image: crimescope-backend
+  env_file: .env
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
 
 services:
-  # ── Backend API ──────────────────────────────────────────────────────
   api:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
+    <<: *backend
     ports:
-      - "${API_PORT:-8000}:8000"
-    env_file: .env
+      - "127.0.0.1:${API_PORT:-8000}:8000"
     depends_on:
-      redis:
-        condition: service_healthy
-      neo4j:
-        condition: service_healthy
-      minio:
-        condition: service_healthy
-      postgres:
-        condition: service_healthy
-    volumes:
-      - ./backend/app:/opt/app/app:ro
+      redis: { condition: service_healthy }
+      neo4j: { condition: service_healthy }
+      minio: { condition: service_healthy }
+      postgres: { condition: service_healthy }
+    stop_grace_period: 30s
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/api/v1/healthz"]
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/api/v1/healthz"]
       interval: 15s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
-    restart: unless-stopped
+      timeout: 10s
+      retries: 5
+      start_period: 60s
 
-  # ── Celery Worker (CPU-heavy: video, document processing) ───────────
-  worker:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
-    command: >
-      celery -A celery_config worker
-      --loglevel=info
-      --concurrency=2
-      --queues=default,cpu_heavy
-      --hostname=worker@%h
-    env_file: .env
+  # Runs cases. Mostly waits for the AI, so one worker handles many at a time.
+  # More cases at once: docker compose up -d --scale pipeline=3
+  pipeline:
+    <<: *backend
+    command: celery -A celery_config worker -Q pipeline --concurrency=${PIPELINE_CONCURRENCY:-8} --loglevel=info
     depends_on:
-      redis:
-        condition: service_healthy
-      neo4j:
-        condition: service_healthy
-      minio:
-        condition: service_healthy
-    volumes:
-      - ./backend/app:/opt/app/app:ro
-    healthcheck:
-      test: ["CMD-SHELL", "celery -A celery_config inspect ping --destination worker@$$HOSTNAME --timeout 10 >/dev/null 2>&1 || exit 1"]
-      interval: 30s
-      timeout: 15s
+      api: { condition: service_healthy }
+    stop_grace_period: 30s
+    deploy: { resources: { limits: { memory: 3G } } }
+    healthcheck: &worker-health
+      test: ["CMD-SHELL", "celery -A celery_config inspect ping -d celery@$$HOSTNAME --timeout 10"]
+      interval: 60s
+      timeout: 20s
       retries: 3
-      start_period: 120s
-    deploy:
-      resources:
-        limits:
-          cpus: "2.0"
-          memory: 2G
-    restart: unless-stopped
+      start_period: 60s
 
-  # ── Celery Beat (Scheduler: graph buffer flush every 2s) ────────────
-  beat:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
-    command: >
-      celery -A celery_config beat
-      --loglevel=info
-    env_file: .env
+  # Opens uploaded files. More files at once: --scale media=3
+  media:
+    <<: *backend
+    command: celery -A celery_config worker -Q media --concurrency=${MEDIA_CONCURRENCY:-2} --loglevel=info
     depends_on:
-      redis:
-        condition: service_healthy
-    volumes:
-      - ./backend/app:/opt/app/app:ro
-    restart: unless-stopped
+      api: { condition: service_healthy }
+    stop_grace_period: 30s
+    deploy: { resources: { limits: { cpus: "2.0", memory: 3G, pids: 256 } } }
+    healthcheck: *worker-health
 
-  # ── Frontend ─────────────────────────────────────────────────────────
   frontend:
-    build:
-      context: ./frontend
-      dockerfile: Dockerfile
+    build: ./frontend
     ports:
       - "${FRONTEND_PORT:-3000}:80"
+    environment:
+      # The page may talk to its own address and to evidence storage, nothing else.
+      STORAGE_ORIGIN: "${STORAGE_ORIGIN:-http://localhost:9000}"
     depends_on:
-      api:
-        condition: service_healthy
+      api: { condition: service_healthy }
     restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
 
-  # ── Neo4j Graph Database ────────────────────────────────────────────
   neo4j:
-    image: neo4j:5-community
+    image: neo4j:5.26-community
     ports:
-      - "7474:7474"
-      - "7687:7687"
+      - "127.0.0.1:7474:7474"
+      - "127.0.0.1:7687:7687"
     environment:
       NEO4J_AUTH: "${NEO4J_USER:-neo4j}/${NEO4J_PASSWORD:-crimescope}"
-      NEO4J_USER: "${NEO4J_USER:-neo4j}"
-      NEO4J_PASSWORD: "${NEO4J_PASSWORD:-crimescope}"
-      NEO4J_PLUGINS: '["apoc"]'
+      HEALTH_USER: "${NEO4J_USER:-neo4j}"
+      HEALTH_PASSWORD: "${NEO4J_PASSWORD:-crimescope}"
       NEO4J_server_memory_heap_initial__size: "256m"
       NEO4J_server_memory_heap_max__size: "512m"
     volumes:
       - neo4j_data:/data
       - neo4j_logs:/logs
     healthcheck:
-      test: ["CMD-SHELL", "cypher-shell -u $$NEO4J_USER -p $$NEO4J_PASSWORD 'RETURN 1' >/dev/null 2>&1 || exit 1"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 30s
+      test: ["CMD-SHELL", "cypher-shell -u $$HEALTH_USER -p $$HEALTH_PASSWORD 'RETURN 1'"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 40s
     restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
 
-  # ── Redis Cache, Pub/Sub & Streams ───────────────────────────────────
   redis:
     image: redis:7-alpine
     ports:
-      - "6379:6379"
-    command: >
-      redis-server
-      --maxmemory 512mb
-      --maxmemory-policy noeviction
-      --appendonly yes
+      - "127.0.0.1:6379:6379"
+    command: redis-server --maxmemory 512mb --maxmemory-policy noeviction --appendonly yes
     volumes:
       - redis_data:/data
     healthcheck:
@@ -135,16 +103,17 @@ services:
       timeout: 3s
       retries: 3
     restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
 
-  # ── MinIO Object Storage (pinned release) ────────────────────────────
   minio:
     image: minio/minio:RELEASE.2025-09-07T16-13-09Z-cpuv1
     ports:
       - "9000:9000"
-      - "9001:9001"
+      - "127.0.0.1:9001:9001"
     environment:
       MINIO_ROOT_USER: "${MINIO_ACCESS_KEY:-minioadmin}"
       MINIO_ROOT_PASSWORD: "${MINIO_SECRET_KEY:-minioadmin}"
+      MINIO_API_CORS_ALLOW_ORIGIN: "${CORS_ORIGINS:-http://localhost:3000}"
     command: server /data --console-address ":9001"
     volumes:
       - minio_data:/data
@@ -155,16 +124,17 @@ services:
       retries: 5
       start_period: 10s
     restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
 
-  # ── PostgreSQL — structured metadata (jobs, scenarios, conversations) ─
   postgres:
     image: postgres:16-alpine
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     environment:
       POSTGRES_DB: "${POSTGRES_DB:-crimescope}"
       POSTGRES_USER: "${POSTGRES_USER:-crimescope}"
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-crimescope}"
+    command: postgres -c max_connections=200
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -174,6 +144,7 @@ services:
       retries: 5
       start_period: 10s
     restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
 
 volumes:
   neo4j_data:

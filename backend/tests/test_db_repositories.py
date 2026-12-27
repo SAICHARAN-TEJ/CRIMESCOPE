@@ -47,7 +47,7 @@ async def test_create_and_get_roundtrip():
 
 @pytest.mark.asyncio
 async def test_create_duplicate_id_raises_write_failed(monkeypatch):
-    """§12: no silent success — a failed create raises after DLQ enqueue."""
+    """A failed create raises and is not repeated later: nothing would run that case."""
     job_id = _jid()
     await repositories.jobs.create(job_id, "u1", [])
 
@@ -60,9 +60,7 @@ async def test_create_duplicate_id_raises_write_failed(monkeypatch):
 
     with pytest.raises(WriteFailed):
         await repositories.jobs.create(job_id, "u1", [])
-    assert len(enqueued) == 1
-    assert enqueued[0][0] == "job"
-    assert enqueued[0][1]["action"] == "create"
+    assert enqueued == []
 
 
 # ── jobs: §11 attempt fencing ──────────────────────────────────────────────
@@ -328,3 +326,28 @@ async def test_scenario_create_update_and_validation():
 @pytest.mark.asyncio
 async def test_conversation_get_degrades_to_none():
     assert await repositories.conversations.get("ghost") is None
+
+
+# ── v5: evidence text, case list ───────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_evidence_text_keeps_order_and_is_replaced():
+    job_id = _jid()
+    await repositories.jobs.create(job_id, "u1", [])
+    await repositories.evidence.replace(job_id, ["a", "b", "c"])
+    await repositories.evidence.replace(job_id, ["x", "y"])
+    assert await repositories.evidence.chunks(job_id) == ["x", "y"]
+
+
+@pytest.mark.asyncio
+async def test_case_list_is_paged_and_counted():
+    user = "pager-" + _jid()
+    ids = [_jid() for _ in range(3)]
+    for job_id in ids:
+        await repositories.jobs.create(job_id, user, [{"filename": "a"}])
+    await repositories.jobs.update_status(ids[0], "completed")
+    first = await repositories.jobs.list_for_user(user, 2, 0)
+    rest = await repositories.jobs.list_for_user(user, 2, 2)
+    assert {c["job_id"] for c in first + rest} == set(ids)
+    assert await repositories.jobs.usage(user) == (2, 3)

@@ -1,28 +1,29 @@
 # ── Build stage ───────────────────────────────────────────────────────
 FROM python:3.11-slim AS builder
 WORKDIR /build
-COPY . .
-RUN pip install --no-cache-dir --prefix=/install .
+COPY pyproject.toml constraints.txt ./
+COPY app ./app
+RUN pip install --no-cache-dir --prefix=/install -c constraints.txt .
+# The speech model ships with the image, so video never needs a download.
+RUN PYTHONPATH=/install/lib/python3.11/site-packages python -c \
+    "from faster_whisper import download_model; download_model('base', output_dir='/models/whisper-base')"
 
 # ── Runtime stage ─────────────────────────────────────────────────────
 FROM python:3.11-slim
-LABEL maintainer="CrimeScope <team@crimescope.ai>"
+RUN apt-get update \
+    && apt-get upgrade -y \
+    && apt-get install -y --no-install-recommends ffmpeg curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd -r crimescope && useradd -r -g crimescope crimescope
 
-# System deps for FFmpeg, Tesseract, curl
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    ffmpeg \
-    tesseract-ocr \
-    curl \
-    && rm -rf /var/lib/apt/lists/*
-
-# Copy Python packages from builder
 COPY --from=builder /install /usr/local
+COPY --from=builder /models /models
+ENV WHISPER_MODEL=/models/whisper-base HF_HUB_OFFLINE=1 PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 
-# Create non-root user
-RUN groupadd -r crimescope && useradd -r -g crimescope crimescope
+# Owned by root: the running process cannot change its own code.
 WORKDIR /opt/app
 COPY . .
-RUN chown -R crimescope:crimescope /opt/app && chmod +x /opt/app/entrypoint.sh
+RUN chmod +x entrypoint.sh
 USER crimescope
 
 EXPOSE 8000

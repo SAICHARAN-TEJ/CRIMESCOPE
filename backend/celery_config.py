@@ -1,73 +1,41 @@
-"""
-CrimeScope — Celery Configuration.
-
-Redis-backed broker + result backend.
-Separate queues for CPU-bound (video/doc) vs I/O-bound (graph) tasks.
-Celery Beat schedule for write-behind graph buffer flush.
-"""
+"""CrimeScope — Celery configuration (Redis broker and results)."""
 
 from __future__ import annotations
 
-import os
+import logging
 
 from celery import Celery
-from celery.schedules import timedelta
 
-# ── Broker / Backend ──────────────────────────────────────────────────────
+from app.core.config import get_settings
 
-REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
-RESULT_BACKEND = os.getenv("CELERY_RESULT_BACKEND", REDIS_URL)
+# Celery logs what every task returns. Here that is the text of the evidence.
+logging.getLogger("celery.app.trace").setLevel(logging.WARNING)
+
+_settings = get_settings()
 
 app = Celery(
     "crimescope",
-    broker=REDIS_URL,
-    backend=RESULT_BACKEND,
-    include=[
-        "app.engine.tasks",
-        "app.graph.buffer",
-    ],
+    broker=_settings.redis_url,
+    backend=_settings.redis_url,
+    include=["app.engine.tasks"],
 )
 
-# ── Task Settings ─────────────────────────────────────────────────────────
-
 app.conf.update(
-    # Serialization
     task_serializer="json",
     accept_content=["json"],
     result_serializer="json",
     timezone="UTC",
-    enable_utc=True,
-
-    # Reliability
-    task_acks_late=True,                    # Ack after completion, not receipt
-    worker_prefetch_multiplier=1,           # One task at a time per worker
-    task_reject_on_worker_lost=True,        # Re-queue on worker crash
-    task_track_started=True,                # Track STARTED state
-
-    # Result expiry
-    result_expires=3600,                    # 1 hour
-
-    # Retry
-    task_default_retry_delay=5,
-    task_max_retries=3,
-
-    # Concurrency — CPU workers get limited concurrency
-    # Override per-worker with: celery -A celery_config worker --concurrency=2
-    worker_concurrency=4,
-
-    # Queues
-    task_default_queue="default",
-    task_routes={
-        "app.engine.tasks.process_video": {"queue": "cpu_heavy"},
-        "app.engine.tasks.process_document": {"queue": "cpu_heavy"},
-        "app.graph.buffer.flush_graph_buffer": {"queue": "default"},
-    },
-
-    # Beat schedule — flush graph buffer every 2 seconds
-    beat_schedule={
-        "flush-graph-buffer": {
-            "task": "app.graph.buffer.flush_graph_buffer",
-            "schedule": timedelta(seconds=2),
-        },
-    },
+    # A task is confirmed only when finished, so a crashed worker's case is picked
+    # up again. The broker must wait longer than the longest task before doing so.
+    task_acks_late=True,
+    task_reject_on_worker_lost=True,
+    broker_transport_options={"visibility_timeout": 7200, "socket_timeout": 10},
+    worker_prefetch_multiplier=1,
+    # Media libraries leak: replace worker processes regularly.
+    worker_max_tasks_per_child=50,
+    worker_max_memory_per_child=1_500_000,
+    result_expires=3600,
+    broker_connection_retry_on_startup=True,
+    task_default_queue="pipeline",
+    task_routes={"app.engine.tasks.process_evidence": {"queue": "media"}},
 )

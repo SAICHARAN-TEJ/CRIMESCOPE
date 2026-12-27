@@ -1,49 +1,34 @@
 """
-CrimeScope â€” REST API Router.
+CrimeScope — cases API.
 
-All endpoints require JWT authentication and rate limiting.
-Uploads go directly to MinIO via pre-signed URLs â€” backend never streams large files.
-
-Endpoints:
-  POST /auth/token          â€” Login and get JWT
-  POST /upload/presign      â€” Get pre-signed MinIO URL
-  POST /analysis/start      â€” Start analysis pipeline
-  GET  /analysis/{job_id}   â€” Get job status/results
-  GET  /graph/{job_id}      â€” Get Neo4j subgraph
-  GET  /healthz             â€” Health check (no auth)
-  GET  /personas            â€” List active personas for a job
-  POST /chat                â€” Send a question to the ReportAgent
-  POST /scenario            â€” Inject a scenario hypothesis
-  GET  /scenario/{id}       â€” Get scenario evaluation results
+Every case belongs to one person. Someone else's case answers 404, the same as a
+case that does not exist.
 """
 
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import Any
 from uuid import uuid4
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from redis.exceptions import RedisError
 from sqlalchemy import text
 
-from app.api.dependencies import (
-    inject_correlation_id,
-    rate_limit,
-    rate_limit_auth,
-)
+from app.api.dependencies import ai_rate_limit, inject_correlation_id, rate_limit
+from app.core.config import get_settings
 from app.core.logger import get_logger
 from app.core.redis_client import get_redis
-from app.core.security import (
-    create_access_token,
-    get_current_user,
-    needs_rehash,
-    sanitize_input,
-    verify_password,
-)
+from app.core.security import get_current_user, sanitize_input
 from app.db import repositories
 from app.db.dlq import WriteFailed
-from app.db.models import Job, Scenario
-from app.engine.supervisor import Supervisor
+from app.db.models import Job
+from app.db.session import engine
+from app.engine import llm
+from app.engine.agents.persona import get_default_personas, materialize_graph_personas
+from app.engine.agents.report import ReportAgent
+from app.engine.text import body, source_of
 from app.graph.driver import GraphUnavailable, get_neo4j
 from app.schemas.events import (
     AnalysisStartRequest,
@@ -52,630 +37,382 @@ from app.schemas.events import (
     HealthResponse,
     JobResponse,
     JobStatus,
-    LoginRequest,
     PersonaMaterialized,
     PersonaMaterializeResponse,
     PresignedURLResponse,
     ScenarioRequest,
-    TokenResponse,
     UploadInitRequest,
 )
-from app.storage.minio_client import get_minio
+from app.storage.minio_client import UPLOAD_EXPIRY_S, StorageError, get_minio
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(inject_correlation_id)])
 logger = get_logger("crimescope.api")
 
-def _job_to_dict(job: Job) -> dict[str, Any]:
-    """Serialize a Job ORM row to the API-facing dict shape."""
+CurrentUser = Depends(get_current_user)
+
+
+async def _own_job(job_id: str, user: dict[str, Any]) -> Job:
+    job = await repositories.jobs.load(job_id)
+    if job is None or job.user_id != user["sub"]:
+        raise HTTPException(404, "Case not found")
+    return job
+
+
+def _finished(job: Job) -> dict[str, Any]:
+    """The result of a case that can be questioned."""
+    if job.status in repositories.jobs.ACTIVE:
+        raise HTTPException(409, "The case is still being analysed")
+    return job.result_summary or {}
+
+
+async def _graph(job_id: str) -> dict[str, Any]:
+    try:
+        return await get_neo4j().get_subgraph(job_id)
+    except GraphUnavailable as e:
+        raise HTTPException(503, "The case graph is unavailable for a moment") from e
+
+
+# ── Upload ────────────────────────────────────────────────────────────────
+
+
+@router.post(
+    "/upload/presign", response_model=PresignedURLResponse, tags=["Cases"],
+    dependencies=[Depends(rate_limit)],
+)
+async def presign_upload(req: UploadInitRequest, user: dict[str, Any] = CurrentUser):
+    """A one-time form for uploading one file straight to storage."""
+    max_mb = get_settings().max_download_mb
+    if req.file_size > max_mb * 1024 * 1024:
+        raise HTTPException(413, f"Files can be at most {max_mb} MB")
+    # The name is kept with the case. The storage path never contains user text.
+    object_key = f"uploads/{user['sub']}/{uuid4().hex}"
+    try:
+        form = await asyncio.to_thread(
+            get_minio().upload_form, object_key, req.content_type, req.file_size
+        )
+        await get_redis().client.set(f"crimescope:upload:{object_key}", user["sub"], ex=86400)
+    except (StorageError, RedisError, OSError, AttributeError) as e:
+        raise HTTPException(503, "Uploads are unavailable for a moment") from e
+    return PresignedURLResponse(object_key=object_key, expires_in=UPLOAD_EXPIRY_S, **form)
+
+
+# ── Cases ─────────────────────────────────────────────────────────────────
+
+
+async def _queue(job_id: str, attempt: int) -> None:
+    from app.engine.tasks import run_analysis
+
+    try:
+        await asyncio.to_thread(run_analysis.delay, job_id, attempt)
+    except Exception as e:
+        logger.exception("Case could not be queued: %s", type(e).__name__)
+        await repositories.jobs.update_status(
+            job_id, JobStatus.FAILED.value, attempt=attempt,
+            error_message="The case could not be queued",
+        )
+        raise HTTPException(503, "The analysis queue is unavailable. Try again shortly") from e
+
+
+async def _check_quota(user_id: str) -> None:
+    s = get_settings()
+    active, today = await repositories.jobs.usage(user_id)
+    if active >= s.max_active_cases:
+        raise HTTPException(429, f"You can run {s.max_active_cases} cases at a time")
+    if today >= s.max_cases_per_day:
+        raise HTTPException(429, f"You can start {s.max_cases_per_day} cases a day")
+
+
+@router.post(
+    "/analysis/start", response_model=JobResponse, status_code=status.HTTP_202_ACCEPTED,
+    tags=["Cases"], dependencies=[Depends(ai_rate_limit)],
+)
+async def start_analysis(req: AnalysisStartRequest, user: dict[str, Any] = CurrentUser):
+    """Start a case from files uploaded with /upload/presign."""
+    user_id, s = user["sub"], get_settings()
+    keys = [f.object_key for f in req.files]
+    if len(keys) > s.max_files_per_case:
+        raise HTTPException(422, f"A case can have at most {s.max_files_per_case} files")
+    if len(set(keys)) != len(keys):
+        raise HTTPException(422, "The same file was added twice")
+    if any(not k.startswith(f"uploads/{user_id}/") for k in keys):
+        raise HTTPException(403, "This file does not belong to you")
+    await _check_quota(user_id)
+
+    try:
+        redis = get_redis().client
+        owners = await redis.mget([f"crimescope:upload:{k}" for k in keys])
+        if any(owner != user_id for owner in owners):
+            raise HTTPException(403, "This upload is unknown or was already used")
+        sizes = await asyncio.gather(*(asyncio.to_thread(get_minio().size, k) for k in keys))
+        for file, size in zip(req.files, sizes, strict=True):
+            if size is None:
+                raise HTTPException(409, f"{file.filename} was not uploaded completely")
+        # Each upload starts one case. DEL counts, so of two equal requests one wins.
+        if await redis.delete(*(f"crimescope:upload:{k}" for k in keys)) != len(keys):
+            raise HTTPException(409, "This case was already started")
+    except (RedisError, OSError, AttributeError, StorageError) as e:
+        raise HTTPException(503, "Evidence storage is unavailable for a moment") from e
+
+    job_id = uuid4().hex
+    files = [
+        {**f.model_dump(), "file_size": size} for f, size in zip(req.files, sizes, strict=True)
+    ]
+    await repositories.jobs.create(job_id, user_id, files, question=req.question.strip())
+    await _queue(job_id, 0)
+    return JobResponse(job_id=job_id, status=JobStatus.QUEUED, ws_url=f"/ws/analysis/{job_id}")
+
+
+@router.get("/analysis", tags=["Cases"], dependencies=[Depends(rate_limit)])
+async def list_cases(
+    limit: int = Query(default=30, ge=1, le=100),
+    offset: int = Query(default=0, ge=0, le=10_000),
+    user: dict[str, Any] = CurrentUser,
+):
+    """Your cases, newest first."""
+    return {"cases": await repositories.jobs.list_for_user(user["sub"], limit, offset)}
+
+
+@router.get("/analysis/{job_id}", tags=["Cases"], dependencies=[Depends(rate_limit)])
+async def get_case(job_id: str, user: dict[str, Any] = CurrentUser):
+    job = await _own_job(job_id, user)
     return {
-        "user_id": job.user_id,
+        "job_id": job.id,
         "status": job.status,
-        "files": job.source_files,
-        "question": job.question,
+        "question": job.question or "",
+        "files": [
+            {k: f.get(k) for k in ("filename", "content_type", "file_size")}
+            for f in job.source_files or []
+        ],
         "result": job.result_summary,
-        "error_message": job.error_message,
+        "error": job.error_message,
+        "conversation": await repositories.conversations.latest(job_id),
     }
 
 
-def _scenario_to_dict(scenario: Scenario) -> dict[str, Any]:
-    """Serialize a Scenario ORM row to the API-facing dict shape."""
+@router.get("/analysis/{job_id}/evidence", tags=["Cases"], dependencies=[Depends(rate_limit)])
+async def get_evidence_text(job_id: str, user: dict[str, Any] = CurrentUser):
+    """The text that was read from the evidence, so every quote can be shown in place."""
+    await _own_job(job_id, user)
     return {
+        "sections": [
+            {"source": source_of(c), "text": body(c)}
+            for c in await repositories.evidence.chunks(job_id)
+        ]
+    }
+
+
+@router.post(
+    "/analysis/{job_id}/retry", response_model=JobResponse, status_code=status.HTTP_202_ACCEPTED,
+    tags=["Cases"], dependencies=[Depends(ai_rate_limit)],
+)
+async def retry_analysis(job_id: str, user: dict[str, Any] = CurrentUser):
+    """Run a failed or incomplete case again."""
+    await _own_job(job_id, user)
+    await _check_quota(user["sub"])
+    job, conflict = await repositories.jobs.retry(job_id, user_id=user["sub"])
+    if job is None:
+        raise HTTPException(404, "Case not found")
+    if conflict:
+        raise HTTPException(409, "Only failed or incomplete cases can run again")
+    try:
+        await get_redis().clear_events(job_id)
+    except (RedisError, OSError):
+        logger.warning("Old progress events were not cleared")
+    await _queue(job_id, job.attempt)
+    return JobResponse(job_id=job_id, status=JobStatus.QUEUED, ws_url=f"/ws/analysis/{job_id}")
+
+
+@router.delete(
+    "/analysis/{job_id}", status_code=204, tags=["Cases"], dependencies=[Depends(rate_limit)]
+)
+async def delete_case(job_id: str, user: dict[str, Any] = CurrentUser):
+    """Delete a case with its files, graph, text and conversations."""
+    job = await _own_job(job_id, user)
+    if job.status in repositories.jobs.ACTIVE:
+        raise HTTPException(409, "The case is still being analysed")
+    # The case row goes last. If anything fails, the case stays visible to try again.
+    try:
+        keys = [f["object_key"] for f in job.source_files or []]
+        await asyncio.to_thread(get_minio().delete, keys)
+        await get_neo4j().delete_case(job_id)
+        await get_redis().clear_events(job_id)
+    except (StorageError, GraphUnavailable, RedisError, OSError) as e:
+        raise HTTPException(503, "The case could not be deleted completely. Try again") from e
+    await repositories.jobs.remove(job_id)
+    return Response(status_code=204)
+
+
+@router.get("/graph/{job_id}", tags=["Cases"], dependencies=[Depends(rate_limit)])
+async def get_graph(job_id: str, user: dict[str, Any] = CurrentUser):
+    await _own_job(job_id, user)
+    return await _graph(job_id)
+
+
+# ── Experts, people and questions ─────────────────────────────────────────
+
+
+@router.get("/personas", tags=["Questions"], dependencies=[Depends(rate_limit)])
+async def list_personas():
+    """The experts who review each case."""
+    return {
+        "personas": [
+            {"name": p.name, "role": p.role, "expertise_tags": p.expertise_tags}
+            for p in get_default_personas()
+        ]
+    }
+
+
+@router.post(
+    "/analysis/{job_id}/personas", response_model=PersonaMaterializeResponse,
+    tags=["Questions"], dependencies=[Depends(rate_limit)],
+)
+async def people_in_case(job_id: str, user: dict[str, Any] = CurrentUser):
+    """People in the case graph whose record can be questioned."""
+    await _own_job(job_id, user)
+    graph = await _graph(job_id)
+    people = materialize_graph_personas(graph, max_personas=20)
+    return PersonaMaterializeResponse(
+        job_id=job_id,
+        personas=[
+            PersonaMaterialized(
+                persona_id=p.node_id, name=p.person_name, role=p.role_hint,
+                evidence_refs=p._evidence_refs(), grounded_nodes=len(p._evidence_refs()),
+                statements=[
+                    str(p.node_props[k]) for k in ("description", "quote") if p.node_props.get(k)
+                ],
+            )
+            for p in people
+        ],
+        count=len(people),
+        total_person_nodes=sum(1 for n in graph["nodes"] if n.get("type") == "Person"),
+    )
+
+
+@router.post(
+    "/chat", response_model=ChatResponse, tags=["Questions"], dependencies=[Depends(ai_rate_limit)]
+)
+async def send_chat(req: ChatRequest, user: dict[str, Any] = CurrentUser):
+    """Ask about a case, or question one person's record."""
+    result = _finished(await _own_job(req.job_id, user))
+    message = sanitize_input(req.message)
+    if not message:
+        raise HTTPException(422, "Type a question first")
+
+    if req.persona_id:
+        people = materialize_graph_personas(await _graph(req.job_id), max_personas=500)
+        agent = next((p for p in people if p.node_id == req.persona_id), None)
+        if agent is None:
+            raise HTTPException(404, "This person is not in the case")
+
+    conversation_id = req.conversation_id or f"conv-{uuid4().hex}"
+    try:
+        await repositories.conversations.ensure(conversation_id, req.job_id, req.persona_id)
+    except ValueError as e:
+        raise HTTPException(404, "Conversation not found") from e
+    history = await repositories.conversations.history(conversation_id)
+
+    if req.persona_id:
+        answer = await agent.run(req.job_id, {"message": message, "history": history[-10:]})
+        reply = answer.entities[0]["message"] if answer.success else ""
+        sources = agent._evidence_refs()
+    else:
+        answer = await ReportAgent().run(req.job_id, {
+            "message": message,
+            "conversation_history": history,
+            "entities": result.get("entities", []),
+            "relationships": result.get("relationships", []),
+            "contradictions": result.get("contradictions", []),
+            "text_chunks": await repositories.evidence.chunks(req.job_id),
+        })
+        reply = answer.insights[0]["message"] if answer.success else ""
+        sources = []
+    if not reply:
+        raise HTTPException(503, answer.error or "No answer was produced")
+
+    for role, content in (("user", message), ("assistant", reply)):
+        try:
+            await repositories.conversations.add_message(conversation_id, role, content)
+        except WriteFailed:
+            logger.warning("Message not saved yet, the write will be repeated")
+    return ChatResponse(
+        conversation_id=conversation_id, message=reply, sources=sources, persona_id=req.persona_id
+    )
+
+
+@router.post(
+    "/scenario", status_code=status.HTTP_202_ACCEPTED, tags=["Questions"],
+    dependencies=[Depends(ai_rate_limit)],
+)
+async def ask_what_if(req: ScenarioRequest, user: dict[str, Any] = CurrentUser):
+    """Test a hypothesis. Read the outcome from GET /scenario/{id}."""
+    from app.engine.tasks import run_scenario
+
+    if not get_settings().scenario_enabled:
+        raise HTTPException(403, "What-if questions are turned off")
+    if not get_settings().openrouter_api_key:
+        raise HTTPException(503, str(llm.LLMUnavailable("No AI key is configured")))
+    _finished(await _own_job(req.job_id, user))
+    hypothesis = sanitize_input(req.hypothesis)
+    if not hypothesis:
+        raise HTTPException(422, "Type a hypothesis first")
+    scenario_id = f"scenario-{uuid4().hex}"
+    await repositories.scenarios.create(
+        scenario_id, req.job_id, {"hypothesis": hypothesis}, status="pending"
+    )
+    try:
+        await asyncio.to_thread(run_scenario.delay, scenario_id)
+    except Exception as e:
+        logger.exception("What-if could not be queued: %s", type(e).__name__)
+        raise HTTPException(503, "The analysis queue is unavailable. Try again shortly") from e
+    return {"scenario_id": scenario_id, "hypothesis": hypothesis, "status": "pending"}
+
+
+@router.get("/scenario/{scenario_id}", tags=["Questions"], dependencies=[Depends(rate_limit)])
+async def get_scenario(scenario_id: str, user: dict[str, Any] = CurrentUser):
+    scenario = await repositories.scenarios.get(scenario_id)
+    if scenario is None:
+        raise HTTPException(404, "Question not found")
+    await _own_job(scenario.job_id, user)
+    return {
+        "scenario_id": scenario.id,
         "job_id": scenario.job_id,
-        "hypothesis": scenario.hypothesis,
+        "hypothesis": scenario.hypothesis.get("hypothesis", ""),
         "status": scenario.status,
         "result": scenario.diff_result,
     }
 
 
-async def _interview_persona(
-    job_id: str,
-    persona_id: str,
-    message: str,
-    graph_context: dict[str, Any] | None,
-) -> tuple[Any, str, list[str], float]:
-    """
-    Run one message against a materialized graph-entity persona.
-    Returns (result, reply_text, sources, confidence).
-    """
-    from app.engine.agents.persona import materialize_graph_personas
+# ── Health ────────────────────────────────────────────────────────────────
 
-    graph_context = graph_context or {"nodes": [], "edges": []}
-    agents = materialize_graph_personas(graph_context)
-    agent = next((a for a in agents if a.node_id == persona_id), None)
-
-    if agent is None:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Persona {persona_id} not found in job {job_id} graph",
-        )
-
-    result = await agent.run(job_id, {"message": message})
-    reply = ""
-    sources: list[str] = []
-    if result.success and result.entities:
-        payload = result.entities[0] if result.entities else {}
-        reply = payload.get("message", "")
-        sources = payload.get("evidence_refs", [])
-
-    return result, reply, sources, 1.0 if result.success else 0.0
+_HEALTH_CACHE_S = 5
+_health: tuple[float, dict[str, str]] = (0.0, {})
 
 
-# â”€â”€ Auth â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-
-
-@router.post("/auth/token", response_model=TokenResponse, tags=["Auth"])
-async def login(req: LoginRequest, _: None = Depends(rate_limit_auth)):
-    """Authenticate and return a JWT access token."""
+async def _database_health() -> str:
     try:
-        user = await repositories.users.get_by_username(req.username)
-    except WriteFailed as exc:
-        raise HTTPException(status_code=503, detail="Authentication service unavailable") from exc
-    if user is None or not verify_password(req.password, user.password_hash):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid credentials",
-        )
-    from app.core.config import get_settings
-    settings = get_settings()
-    if needs_rehash(req.password, user.password_hash):
-        from app.core.security import hash_password
-        try:
-            await repositories.users.update_password_hash(user.id, hash_password(req.password))
-        except WriteFailed:
-            logger.warning("Password rehash deferred for %s", req.username)
-    token = create_access_token({"sub": user.username, "username": user.username, "is_admin": bool(user.is_admin)})
-    return TokenResponse(
-        access_token=token,
-        expires_in=settings.jwt_expire_minutes * 60,
-    )
-
-
-# â”€â”€ Upload â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-
-
-@router.post("/upload/presign", response_model=PresignedURLResponse, tags=["Upload"])
-async def get_presigned_url(
-    req: UploadInitRequest,
-    _rate: None = Depends(rate_limit),
-    _cid: str = Depends(inject_correlation_id),
-    user: dict[str, Any] = Depends(get_current_user),
-):
-    """
-    Get a pre-signed URL for direct-to-MinIO upload.
-    Frontend uploads the file directly â€” backend never touches the bytes.
-    """
-    import uuid
-    user_id = user["sub"]
-    object_key = f"uploads/{user_id}/{uuid.uuid4().hex}/{req.filename}"
-
-    minio = get_minio()
-    url = minio.generate_presigned_put(object_key, req.content_type)
-    if not url:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Storage service unavailable",
-        )
-
-    # Server-issued ownership record for this object key (P0-2). /analysis/start
-    # requires this token to match before downloading anything. Best-effort:
-    # RedisClient.set is a no-op when Redis is down (degraded prefix-only mode).
-    redis = get_redis()
-    await redis.set(f"upload:presign:{object_key}", user_id, ex=86400)
-
-    return PresignedURLResponse(upload_url=url, object_key=object_key)
-
-
-# â”€â”€ Analysis â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-
-
-@router.post("/analysis/start", response_model=JobResponse, tags=["Analysis"])
-async def start_analysis(
-    req: AnalysisStartRequest,
-    background_tasks: BackgroundTasks,
-    _rate: None = Depends(rate_limit),
-    _cid: str = Depends(inject_correlation_id),
-    user: dict[str, Any] = Depends(get_current_user),
-):
-    """
-    Start a new analysis pipeline.
-    Returns immediately with job_id and WebSocket URL.
-    Pipeline runs in the background.
-    """
-    job_id = req.job_id
-    user_id = user["sub"]
-
-    # ── Ownership validation (P0-2) ──────────────────────────────────
-    # Every object key must (a) live under the requesting user's uploads/
-    # prefix — hard check, never bypassed — and (b) carry a server-issued
-    # presign token matching this user, proving the key came from OUR
-    # presign endpoint rather than the client's imagination.
-    redis = get_redis()
-    expected_prefix = f"uploads/{user_id}/"
-    for f in req.files:
-        if not f.object_key.startswith(expected_prefix):
-            logger.warning(
-                "Ownership check failed for %s: not under requesting user's prefix", f.object_key
-            )
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Access denied: evidence object does not belong to this user",
-            )
-        if redis.connected:
-            token_user = await redis.get(f"upload:presign:{f.object_key}")
-            if token_user != user_id:
-                logger.warning(
-                    "Presign token check failed for %s (found=%s)", f.object_key, token_user is not None
-                )
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Access denied: evidence object has no valid upload record",
-                )
-        else:
-            # Redis unavailable: degrade to prefix-only validation. Matches the
-            # existing degraded-mode philosophy (fail-open on non-auth paths).
-            logger.warning(
-                "Redis unavailable during /analysis/start — ownership validated by prefix only"
-            )
-
-    # Persist job metadata in Postgres (queued). Create is enqueued to the
-    # DLQ on DB failure rather than crashing the request.
-    files_data = [f.model_dump() for f in req.files]
-    await repositories.jobs.create(job_id, user_id, files_data, question=req.question)
-
-    # Run pipeline in background
-    background_tasks.add_task(_run_pipeline, job_id, user_id, files_data, req.question)
-
-    logger.info(f"Job {job_id} queued for {user_id} ({len(req.files)} files)")
-
-    return JobResponse(
-        job_id=job_id,
-        status=JobStatus.QUEUED,
-        ws_url=f"/ws/analysis/{job_id}",
-    )
-
-
-@router.get("/analysis/{job_id}", tags=["Analysis"])
-async def get_job_status(
-    job_id: str,
-    user: dict[str, Any] = Depends(get_current_user),
-):
-    """Get the current status and results of an analysis job."""
-    job = await repositories.jobs.get(job_id, user_id=user["sub"])
-    if not job:
-        raise HTTPException(status_code=404, detail="Job not found")
-
-    return {
-        "job_id": job_id,
-        "status": job.status,
-        "result": job.result_summary,
-    }
-
-
-@router.post("/analysis/{job_id}/retry", response_model=JobResponse, tags=["Analysis"])
-async def retry_analysis(
-    job_id: str,
-    background_tasks: BackgroundTasks,
-    _rate: None = Depends(rate_limit),
-    _cid: str = Depends(inject_correlation_id),
-    user: dict[str, Any] = Depends(get_current_user),
-):
-    """Re-queue a failed analysis job. Runs the pipeline again in the background."""
-    try:
-        job, conflict = await repositories.jobs.retry(job_id, user_id=user["sub"])
-    except WriteFailed as exc:
-        raise HTTPException(status_code=503, detail="Job retry temporarily unavailable") from exc
-    if job is None:
-        raise HTTPException(status_code=404, detail="Job not found")
-    if conflict:
-        raise HTTPException(
-            status_code=409,
-            detail=f"Job is {job.status}; only failed jobs can be retried",
-        )
-    background_tasks.add_task(_run_pipeline, job_id, job.user_id, job.source_files, job.question or "", job.attempt)
-
-    logger.info(f"Job {job_id} re-queued for retry")
-    return JobResponse(
-        job_id=job_id,
-        status=JobStatus.QUEUED,
-        ws_url=f"/ws/analysis/{job_id}",
-    )
-
-
-# â”€â”€ Graph â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-
-
-@router.get("/graph/{job_id}", tags=["Graph"])
-async def get_graph(
-    job_id: str,
-    user: dict[str, Any] = Depends(get_current_user),
-):
-    """Get the Neo4j knowledge graph for a job."""
-    job = await repositories.jobs.get(job_id, user_id=user["sub"])
-    if not job:
-        raise HTTPException(status_code=404, detail="Job not found")
-
-    neo4j = get_neo4j()
-    try:
-        subgraph = await neo4j.get_subgraph(job_id)
-    except GraphUnavailable as exc:
-        raise HTTPException(status_code=503, detail="Graph service unavailable") from exc
-    return subgraph
-
-
-# â”€â”€ Personas â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-
-
-@router.get("/personas", tags=["Swarm Intelligence"])
-async def list_personas(
-    _rate: None = Depends(rate_limit),
-    _user: dict[str, Any] = Depends(get_current_user),
-):
-    """List the active investigative personas and their configurations."""
-    from app.engine.agents.persona import get_default_personas
-
-    personas = get_default_personas()
-    return {
-        "personas": [
-            {
-                "name": p.name,
-                "role": p.role,
-                "expertise_tags": p.expertise_tags,
-                "temperature": p.temperature,
-            }
-            for p in personas
-        ],
-        "count": len(personas),
-    }
-
-
-@router.post(
-    "/analysis/{job_id}/personas",
-    response_model=PersonaMaterializeResponse,
-    tags=["Swarm Intelligence"],
-)
-async def materialize_personas(
-    job_id: str,
-    _rate: None = Depends(rate_limit),
-    _cid: str = Depends(inject_correlation_id),
-    user: dict[str, Any] = Depends(get_current_user),
-):
-    """
-    Materialize conversational persona agents from the job's Neo4j Person
-    nodes. Each persona is grounded ONLY in its node's stored facts and
-    edges — never invented outside the case data. Responses cite node IDs.
-    """
-    job = await repositories.jobs.get(job_id, user_id=user["sub"])
-    if not job:
-        raise HTTPException(status_code=404, detail="Job not found")
-
-    from app.core.config import get_settings
-    from app.engine.agents.persona import materialize_graph_personas
-
-    settings = get_settings()
-    neo4j = get_neo4j()
-    try:
-        subgraph = await neo4j.get_subgraph(job_id)
-    except GraphUnavailable as exc:
-        raise HTTPException(status_code=503, detail="Graph service unavailable") from exc
-
-    persona_agents = materialize_graph_personas(subgraph, max_personas=settings.max_personas)
-
-    found_statements = []
-    for node in subgraph.get("nodes", []):
-        props = node.get("props", {})
-        statement = props.get("statement") or props.get("testimony") or props.get("quote")
-        if statement:
-            found_statements.append(str(statement))
-
-    return PersonaMaterializeResponse(
-        job_id=job_id,
-        personas=[
-            PersonaMaterialized(
-                persona_id=p.node_id,
-                name=p.person_name,
-                role=p.role_hint,
-                evidence_refs=p._evidence_refs(),
-                grounded_nodes=len(set(p._evidence_refs())),
-                statements=found_statements,
-            )
-            for p in persona_agents
-        ],
-        count=len(persona_agents),
-        total_person_nodes=sum(
-            1 for n in subgraph.get("nodes", []) if "Person" in str(n.get("type", ""))
-        ),
-    )
-
-
-# â”€â”€ Chat (ReportAgent) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-
-
-@router.post("/chat", response_model=ChatResponse, tags=["Swarm Intelligence"])
-async def send_chat(
-    req: ChatRequest,
-    background_tasks: BackgroundTasks,
-    _rate: None = Depends(rate_limit),
-    _cid: str = Depends(inject_correlation_id),
-    user: dict[str, Any] = Depends(get_current_user),
-):
-    """
-    Send an investigation question to the ReportAgent.
-    The agent queries the full knowledge graph and returns an analysis.
-    Streaming updates arrive via REPORT_CHUNK WebSocket events.
-    """
-    job = await repositories.jobs.get(req.job_id, user_id=user["sub"])
-    if not job:
-        raise HTTPException(status_code=404, detail="Job not found")
-
-    # Sanitize the message
-    sanitized_message = sanitize_input(req.message)
-    if not sanitized_message.strip():
-        raise HTTPException(status_code=400, detail="Empty message after sanitization")
-
-    # Get or create conversation (persisted in Postgres)
-    conv_id = req.conversation_id or f"conv-{uuid4().hex[:12]}"
-    await repositories.conversations.ensure(conv_id, req.job_id)
-
-    # Load persisted history for LLM context
-    conversation_history = await repositories.conversations.history(conv_id)
-
-    # Get graph context for the report agent
-    neo4j = get_neo4j()
-    try:
-        graph_context = await neo4j.get_subgraph(req.job_id)
-    except GraphUnavailable as exc:
-        raise HTTPException(status_code=503, detail="Graph service unavailable") from exc
-
-    # Get entities from the job result
-    entities = []
-    if job.result_summary and isinstance(job.result_summary, dict):
-        for agent_result in job.result_summary.get("agents", []):
-            if isinstance(agent_result, dict):
-                entities.extend(agent_result.get("entities", []))
-
-    # Persist user message (best-effort — never blocks the response)
-    await repositories.conversations.add_message(conv_id, "user", sanitized_message)
-
-    # ── Persona interview vs. ReportAgent ───────────────────────────
-    if req.persona_id:
-        result, report_text, sources, confidence = await _interview_persona(
-            req.job_id, req.persona_id, sanitized_message, graph_context
-        )
-    else:
-        from app.engine.agents.report import ReportAgent
-
-        report_agent = ReportAgent()
-        payload = {
-            "message": sanitized_message,
-            "conversation_history": conversation_history,
-            "graph_context": graph_context,
-            "entities": entities,
-            "text_chunks": [],
-        }
-        result = await report_agent.run(req.job_id, payload)
-
-        # Extract report from result
-        report_text = ""
-        sources = []
-        confidence = 0.0
-        if result.success and result.entities:
-            report_data = result.entities[0] if result.entities else {}
-            report_text = report_data.get("report", "")
-            sources = report_data.get("sources", [])
-            confidence = report_data.get("confidence", 0.0)
-
-    # Persist assistant message (best-effort — never blocks the response)
-    citations = [s if isinstance(s, dict) else {"source": str(s)} for s in sources]
-    await repositories.conversations.add_message(conv_id, "assistant", report_text, citations=citations)
-
-    return ChatResponse(
-        conversation_id=conv_id,
-        message=report_text,
-        sources=sources,
-        confidence=confidence,
-        persona_id=req.persona_id,
-    )
-
-
-# â”€â”€ Scenario Injection â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-
-
-@router.post("/scenario", tags=["Swarm Intelligence"])
-async def inject_scenario(
-    req: ScenarioRequest,
-    background_tasks: BackgroundTasks,
-    _rate: None = Depends(rate_limit),
-    _cid: str = Depends(inject_correlation_id),
-    user: dict[str, Any] = Depends(get_current_user),
-):
-    """
-    Inject a "what-if" hypothesis for evaluation by all personas.
-    Returns immediately with scenario_id. Results arrive via WebSocket events.
-    """
-    from app.core.config import get_settings
-
-    settings = get_settings()
-    if not settings.scenario_enabled:
-        raise HTTPException(status_code=403, detail="Scenario injection is disabled")
-
-    job = await repositories.jobs.get(req.job_id, user_id=user["sub"])
-    if not job:
-        raise HTTPException(status_code=404, detail="Job not found")
-
-    sanitized_hypothesis = sanitize_input(req.hypothesis)
-    if not sanitized_hypothesis.strip():
-        raise HTTPException(status_code=400, detail="Empty hypothesis after sanitization")
-
-    scenario_id = f"scenario-{uuid4().hex[:12]}"
-
-    # Get entities from the job result
-    entities = []
-    if job.result_summary and isinstance(job.result_summary, dict):
-        for agent_result in job.result_summary.get("agents", []):
-            if isinstance(agent_result, dict):
-                entities.extend(agent_result.get("entities", []))
-
-    # Persist scenario metadata (Postgres, safe on DLQ)
-    await repositories.scenarios.create(
-        scenario_id,
-        req.job_id,
-        {"hypothesis": sanitized_hypothesis},
-        status="pending",
-    )
-
-    # Run scenario agent in background
-    background_tasks.add_task(
-        _run_scenario, scenario_id, req.job_id, sanitized_hypothesis, entities
-    )
-
-    return {
-        "scenario_id": scenario_id,
-        "hypothesis": sanitized_hypothesis,
-        "status": "pending",
-    }
-
-
-@router.get("/scenario/{scenario_id}", tags=["Swarm Intelligence"])
-async def get_scenario_result(
-    scenario_id: str,
-    user: dict[str, Any] = Depends(get_current_user),
-):
-    """Get the evaluation results of a previously injected scenario."""
-    scenario = await repositories.scenarios.get(scenario_id)
-    if not scenario:
-        raise HTTPException(status_code=404, detail="Scenario not found")
-
-    # Verify the user owns the associated job
-    job = await repositories.jobs.get(scenario.job_id, user_id=user["sub"])
-    if not job:
-        raise HTTPException(status_code=404, detail="Scenario not found")
-
-    return _scenario_to_dict(scenario)
-
-
-# â”€â”€ Health â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+        async with engine.connect() as conn:
+            await conn.execute(text("SELECT 1"))
+        return "ok"
+    except Exception as e:
+        logger.warning("Database health check failed: %s", type(e).__name__)
+        return "error"
 
 
 @router.get("/healthz", response_model=HealthResponse, tags=["Health"])
-async def health_check():
-    """System health check â€” no authentication required."""
-    redis = get_redis()
-    neo4j = get_neo4j()
-    minio = get_minio()
-
-    redis_health, neo4j_health = await asyncio.gather(
-        redis.health(),
-        neo4j.health(),
-    )
-    minio_health = minio.health()
-
-    # Postgres liveness probe
-    postgres_health = {"status": "degraded"}
-    try:
-        from app.db.session import engine as _db_engine
-
-        async with _db_engine.connect() as conn:
-            await conn.execute(text("SELECT 1"))
-        postgres_health = {"status": "ok"}
-    except Exception as e:
-        logger.warning(f"Postgres health check failed: {e}")
-
-    services = {
-        "redis": redis_health,
-        "neo4j": neo4j_health,
-        "minio": minio_health,
-        "postgres": postgres_health,
-    }
-
-    all_ok = all(s.get("status") == "ok" for s in services.values())
-    if not all_ok:
-        # Compose healthchecks (curl -f) must see a failing dependency as
-        # unhealthy, otherwise the app starts serving 5xx traffic.
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail={"status": "degraded", "services": services},
+async def health_check(response: Response):
+    """Open to all, so it is cached and names no addresses or errors."""
+    global _health
+    if time.monotonic() - _health[0] > _HEALTH_CACHE_S:
+        redis, neo4j, storage, database = await asyncio.gather(
+            get_redis().health(), get_neo4j().health(),
+            asyncio.to_thread(get_minio().health), _database_health(),
         )
-    return HealthResponse(
-        status="healthy",
-        services=services,
-    )
-
-
-# â”€â”€ Background runners â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-
-
-async def _run_pipeline(
-    job_id: str,
-    user_id: str,
-    files: list[dict],
-    question: str,
-    attempt: int | None = None,
-) -> None:
-    """Run the supervisor pipeline in the background."""
-    await repositories.jobs.update_status(job_id, JobStatus.PROCESSING.value, attempt=attempt)
-
-    try:
-        supervisor = Supervisor()
-        result = await supervisor.run(job_id, files, question, attempt=attempt)
-        await repositories.jobs.update_status(
-            job_id, result.status.value, result_summary=result.model_dump(), attempt=attempt
-        )
-    except Exception as e:
-        logger.exception(f"Pipeline {job_id} failed")
-        await repositories.jobs.update_status(
-            job_id, JobStatus.FAILED.value, error_message=str(e), attempt=attempt
-        )
-
-
-async def _run_scenario(
-    scenario_id: str,
-    job_id: str,
-    hypothesis: str,
-    entities: list[dict],
-) -> None:
-    """Run scenario evaluation in the background."""
-    from app.engine.agents.scenario import ScenarioAgent
-
-    try:
-        agent = ScenarioAgent()
-        result = await agent.run(job_id, {
-            "hypothesis": hypothesis,
-            "entities": entities,
-            "text_chunks": [],
+        _health = (time.monotonic(), {
+            "redis": redis["status"], "neo4j": neo4j["status"],
+            "storage": storage["status"], "database": database,
         })
-
-        await repositories.scenarios.update_result(
-            scenario_id,
-            "completed" if result.success else "failed",
-            diff_result={
-                "success": result.success,
-                "facts": result.facts,
-                "entities": result.entities,
-                "error": result.error,
-            },
-        )
-    except Exception as e:
-        logger.exception(f"Scenario {scenario_id} failed")
-        await repositories.scenarios.update_result(
-            scenario_id, "failed", diff_result={"error": str(e)}
-        )
+    services = _health[1]
+    healthy = all(v == "ok" for v in services.values())
+    if not healthy:
+        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    return HealthResponse(status="healthy" if healthy else "degraded", services=services)

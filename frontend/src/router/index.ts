@@ -1,27 +1,20 @@
 import { createRouter, createWebHistory } from 'vue-router'
+import { DEMO_ID } from '@/demo/id'
 
-// Route-level lazy loading (bundle-split plan): each view becomes its own
-// chunk, so demo fixtures never ship in the entry bundle and /app visitors
-// never download the home page's CSS.
 const router = createRouter({
-  history: createWebHistory(import.meta.env.BASE_URL),
+  history: createWebHistory(),
+  scrollBehavior: (_to, _from, saved) => saved ?? { top: 0 },
   routes: [
-    {
-      path: '/',
-      name: 'home',
-      component: () => import('@/home/HomeView.vue')
-    },
-    {
-      path: '/app',
-      name: 'app',
-      component: () => import('@/views/MainView.vue')
-    },
-    {
-      path: '/demo',
-      name: 'demo',
-      component: () => import('@/demo/DemoView.vue')
-    }
-  ]
+    { path: '/', component: () => import('@/views/HomeView.vue') },
+    { path: '/app/:id?', component: () => import('@/views/AppView.vue'), meta: { title: 'Cases' } },
+    { path: '/demo', redirect: `/demo/${DEMO_ID}` },
+    { path: '/demo/:id', component: () => import('@/views/DemoView.vue'), meta: { title: 'Demo case' } },
+    { path: '/:rest(.*)*', redirect: '/' },
+  ],
+})
+
+router.afterEach((to) => {
+  document.title = to.meta.title ? `${to.meta.title} | CrimeScope` : 'CrimeScope'
 })
 
 export default router

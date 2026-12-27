@@ -27,15 +27,32 @@ import pytest
 _TMP_DB = os.path.join(tempfile.gettempdir(), "crimescope_test.db")
 test_environ = {
     "DATABASE_URL": f"sqlite+aiosqlite:///{_TMP_DB}",
+    # Tests never reach a real AI service, whatever the developer's shell contains.
+    "OPENROUTER_API_KEY": "",
+    "JWT_SECRET": "test-secret-that-is-long-enough-for-hs256",
 }
-for _k, _v in test_environ.items():
-    os.environ.setdefault(_k, _v)
+os.environ.update(test_environ)
 
 # Fresh schema per session: no engine/connection exists yet at import time,
 # so removal cannot race a pool. A leftover file from a previous run would
 # collide with create_all and keep stale rows (PK conflicts).
 if os.path.exists(_TMP_DB):
     os.remove(_TMP_DB)
+
+
+def _use_unpooled_engine() -> None:
+    """Tests and TestClient run in different event loops. A pooled connection used
+    from both hangs, so every test session opens its own."""
+    from sqlalchemy.ext.asyncio import create_async_engine
+    from sqlalchemy.pool import NullPool
+
+    from app.db import session
+
+    session.engine = create_async_engine(os.environ["DATABASE_URL"], poolclass=NullPool)
+    session.SessionLocal.configure(bind=session.engine)
+
+
+_use_unpooled_engine()
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -62,11 +79,57 @@ def _setup_schema():
 
 
 @pytest.fixture(autouse=True)
-def _disable_auth_rate_limit_for_sqlite_tests(monkeypatch):
-    """Keep isolated SQLite tests independent of an external Redis service."""
-    from app.core.security import rate_limiter
+def redis(monkeypatch):
+    """An in-memory Redis for every test. The async client is made per event loop,
+    because TestClient runs the app in its own loop."""
+    import asyncio
 
-    async def _allow_auth(_request):
+    import fakeredis
+
+    from app.core.redis_client import RedisClient, get_redis
+
+    server = fakeredis.FakeServer()
+    clients: dict = {}
+
+    def client(_self):
+        loop = asyncio.get_running_loop()
+        if loop not in clients:
+            clients[loop] = fakeredis.FakeAsyncRedis(server=server, decode_responses=True)
+        return clients[loop]
+
+    async def nothing(_self):
         return None
 
-    monkeypatch.setattr(rate_limiter, "check_auth", _allow_auth)
+    monkeypatch.setattr(RedisClient, "client", property(client, lambda _s, _v: None), raising=False)
+    monkeypatch.setattr(RedisClient, "connect", nothing)
+    monkeypatch.setattr(RedisClient, "disconnect", nothing)
+    get_redis()
+    return fakeredis.FakeRedis(server=server, decode_responses=True)
+
+
+@pytest.fixture
+def model(monkeypatch):
+    """Answers model calls. Set `model.reply` to a function (system, user) -> str or dict."""
+    import json
+
+    from app.core.config import get_settings
+    from app.engine import llm
+
+    monkeypatch.setattr(get_settings(), "openrouter_api_key", "test-key")
+
+    class Model:
+        def __init__(self):
+            self.calls: list[tuple[str, object]] = []
+            self.reply = lambda system, user: {}
+
+    fake = Model()
+
+    async def chat(system, user, **_kwargs):
+        fake.calls.append((system, user))
+        answer = fake.reply(system, user)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer if isinstance(answer, str) else json.dumps(answer)
+
+    monkeypatch.setattr(llm, "chat", chat)
+    return fake

@@ -106,9 +106,21 @@ class Job(Base):
     conversations: Mapped[list[Conversation]] = relationship(back_populates="job", cascade="all, delete-orphan")
 
     __table_args__ = (
-        Index("idx_jobs_user_id", "user_id"),
+        Index("idx_jobs_user_created", "user_id", "created_at"),
         Index("idx_jobs_status", "status"),
     )
+
+
+class EvidenceChunk(Base):
+    """Evidence text of a case, kept so questions are answered from the source."""
+
+    __tablename__ = "evidence_chunks"
+
+    job_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("jobs.id", ondelete="CASCADE"), primary_key=True
+    )
+    position: Mapped[int] = mapped_column(Integer, primary_key=True)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
 
 
 class Scenario(Base):
