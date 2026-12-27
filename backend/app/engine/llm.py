@@ -84,6 +84,8 @@ async def chat(
             {"role": "user", "content": user},
         ],
     }
+    if settings.llm_temperature is not None:
+        body["temperature"] = settings.llm_temperature
     if settings.llm_reasoning_effort:
         body["reasoning_effort"] = settings.llm_reasoning_effort
     if json_mode:

@@ -12,7 +12,7 @@ CrimeScope reads the evidence of a case (PDF, Word, text, photos, video), connec
 4. **Check.** Code, not a model, looks up every quote in the evidence. Contradictions are kept only when both quotes exist.
 5. **Report.** A written answer with findings, timeline, gaps and next steps.
 
-Anything that could not be read or checked is listed, and the case is marked incomplete. AI can be wrong: treat findings as leads, not proof. Evidence text and images are sent to the AI service you configure.
+Anything that could not be read or checked is listed, and the case is marked incomplete. AI can be wrong: treat findings as leads, not proof. Evidence text and images are sent to the AI service you configure, or nowhere with [local AI](#local-ai).
 
 ## Run it
 
@@ -26,6 +26,18 @@ docker compose up -d --build
 Open http://localhost:3000. Set `ENVIRONMENT=production` for real use: the API then refuses to start with default passwords. Set `ALLOW_SIGNUP=true` to let people create their own accounts.
 
 More cases at once: `docker compose up -d --scale pipeline=3 --scale media=3`.
+
+## Local AI
+
+Run the AI on your own computer and the evidence never leaves it. Needs an NVIDIA card with 8 GB and [Ollama](https://ollama.com).
+
+```bash
+ollama create crimescope -f models/Modelfile   # downloads Qwen3.5-9B from Hugging Face, 6.6 GB
+```
+
+Then use the "run the AI on this computer" lines in [.env.example](.env.example). Measured on an RTX 4060 laptop, using made-up cases with known answers: a case with two documents, a photo and a short video takes about 7 minutes; 5 of 6 planted contradictions were found, with 4 weak extra ones in 12 runs. A large paid model is faster and reasons better, so check a local model's free-text answers against the quotes with extra care.
+
+`python scripts/evaluate_models.py` scores any other model on the same cases.
 
 ## Develop
 

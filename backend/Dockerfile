@@ -4,9 +4,11 @@ WORKDIR /build
 COPY pyproject.toml constraints.txt ./
 COPY app ./app
 RUN pip install --no-cache-dir --prefix=/install -c constraints.txt .
-# The speech model ships with the image, so video never needs a download.
+# The speech models ship with the image, so video never needs a download.
+# On phone-quality recordings "small" gets a third fewer words wrong than "base".
 RUN HF_HOME=/models PYTHONPATH=/install/lib/python3.11/site-packages python -c \
-    "from faster_whisper import download_model; download_model('base')"
+    "from faster_whisper import download_model; download_model('base'); download_model('small')" \
+    && chmod -R a+rX /models
 
 # ── Runtime stage ─────────────────────────────────────────────────────
 FROM python:3.11-slim

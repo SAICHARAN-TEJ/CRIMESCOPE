@@ -6,6 +6,7 @@ import asyncio
 
 import pytest
 
+from app.core.config import get_settings
 from app.engine import llm
 from app.engine.agents.consensus import ConsensusEntityExtractor, vote
 from app.engine.agents.entity import EntityAgent, clean_batch, entity_id
@@ -187,6 +188,30 @@ async def test_contradictions_need_two_real_quotes(model):
     result = await VerifyAgent().run("j", {
         "text_chunks": ["He left at nine o'clock.", "He left at ten o'clock."]})
     assert [c["topic"] for c in result.insights] == ["Time"]
+
+
+@pytest.mark.parametrize(("second_look", "kept"), [
+    ({"verdict": "compatible"}, 0),
+    ({"verdict": "conflict"}, 1),
+    ({}, 1),  # unclear or failed: showing a weak conflict beats hiding a real one
+    (llm.LLMError("down"), 1),
+])
+async def test_a_second_look_removes_pairs_that_agree(model, second_look, kept):
+    pair = {"topic": "Bus", "explanation": "Two numbers.",
+            "first": {"quote": "the number 12 bus", "source": "a"},
+            "second": {"quote": "bus 4417, route 12", "source": "b"}}
+    model.reply = lambda s, u: {"contradictions": [pair]} if "claims" in s else second_look
+    result = await VerifyAgent().run("j", {
+        "text_chunks": ["I took the number 12 bus.", "Bus 4417, route 12."]})
+    assert len(result.insights) == kept
+
+
+async def test_a_small_model_gets_less_evidence_and_the_report_says_so(model, monkeypatch):
+    monkeypatch.setattr(get_settings(), "llm_max_input_chars", 1000)
+    model.reply = lambda s, u: {"summary": "Ann."}
+    chunks = [f"Ann {i} " + "x" * 400 for i in range(5)]
+    result = await ReportAgent().run("j", {"text_chunks": chunks, "question": "Who?"})
+    assert result.warnings == ["The report used 2 of 5 evidence sections"]
 
 
 async def test_verification_survives_a_model_failure(model):

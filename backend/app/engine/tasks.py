@@ -102,8 +102,8 @@ def _evidence_id(filename: str | None) -> str:
     name="app.engine.tasks.process_evidence",
     max_retries=2,
     default_retry_delay=5,
-    time_limit=1500,
-    soft_time_limit=1440,
+    time_limit=3000,
+    soft_time_limit=2880,
 )
 def process_evidence(
     self, job_id: str, file_meta: dict[str, Any], attempt: int | None = None

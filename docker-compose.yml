@@ -9,6 +9,8 @@ x-backend: &backend
   env_file: .env
   environment:
     DATABASE_URL: "${DATABASE_URL:-postgresql+asyncpg://${POSTGRES_USER:-crimescope}:${POSTGRES_PASSWORD:-crimescope}@postgres:5432/${POSTGRES_DB:-crimescope}}"
+  # Reaches an AI model running on this computer (LLM_BASE_URL in .env.example).
+  extra_hosts: ["host.docker.internal:host-gateway"]
   restart: unless-stopped
   security_opt: ["no-new-privileges:true"]
   cap_drop: [ALL]
@@ -54,7 +56,7 @@ services:
     depends_on:
       api: { condition: service_healthy }
     stop_grace_period: 30s
-    deploy: { resources: { limits: { cpus: "2.0", memory: 3G, pids: 256 } } }
+    deploy: { resources: { limits: { cpus: "${MEDIA_CPUS:-4.0}", memory: 3G, pids: 256 } } }
     healthcheck: *worker-health
 
   frontend:

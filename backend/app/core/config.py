@@ -70,17 +70,18 @@ class Settings(BaseSettings):
     llm_reasoning_model: str = "anthropic/claude-sonnet-5.6"
     llm_vision_model: str = "anthropic/claude-haiku-5.5"
     llm_concurrency: int = 6  # simultaneous model calls per case
-    # Most evidence sent in one call. Lower it for a local model: what does not fit
-    # its context window is dropped by the server without a word.
+    # Most evidence sent in one call. Lower it for a local model, which refuses more
+    # than its window holds. Anything left out is named in the case's warnings.
     llm_max_input_chars: int = 120_000
-    llm_reasoning_effort: str = ""  # "none" stops a local model thinking aloud first
+    llm_temperature: float | None = None  # unset: the model's own default
+    llm_reasoning_effort: str = ""  # "none" stops a local model from thinking for minutes
 
     # ── Analysis ───────────────────────────────────────────────────────
     consensus_agent_count: int = 3
     consensus_threshold: float = 0.5
     max_personas: int = 5
     max_evidence_chars: int = 600_000  # per case; anything beyond is reported
-    whisper_model: str = "base"
+    whisper_model: str = "small"  # or "base": twice as fast, more mistakes
     max_video_duration_seconds: int = 1800
     scenario_enabled: bool = True
 

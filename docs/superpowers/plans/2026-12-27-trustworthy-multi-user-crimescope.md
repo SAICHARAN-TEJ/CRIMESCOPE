@@ -69,4 +69,9 @@ Running it for real found faults no unit test had: migrations could never start 
 driver, two API processes raced to create the graph schema, and the worker logged evidence text.
 All are fixed.
 
-**Not tested:** the built Docker images and nginx, and answers from a real AI model.
+Later the same day, on the built Docker images with nginx and real AI models: 4 browser tests, the
+smoke test and mixed PDF, Word, photo and video cases passed. That run found a withdrawn storage
+image, a start-up deadlock, AI calls that never end, and answers that judged people. All are fixed.
+The default AI can now be a local model from Hugging Face, chosen by measurement.
+
+**Not tested:** the paid default models, because the AI account has no credit.

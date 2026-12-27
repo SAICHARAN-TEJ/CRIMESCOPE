@@ -162,7 +162,7 @@ def get_default_personas() -> list[PersonaConfig]:
     return list(DEFAULT_PERSONAS)
 
 
-# ── Graph-Entity Personas (MiroFish-style, §1.1) ─────────────────────────
+# ── What is known about one person ─────────────────────────
 # Each instance represents ONE Person node from the case graph. Personality
 # and knowledge are grounded SOLELY in that node's stored facts and its
 # relationships within the job's subgraph — never invented outside case data.
