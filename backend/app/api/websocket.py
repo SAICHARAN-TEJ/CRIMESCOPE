@@ -21,10 +21,11 @@ from collections import Counter
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from redis.exceptions import RedisError
 
+from app.api.access import can_open
 from app.core.config import get_settings
 from app.core.logger import get_logger
 from app.core.redis_client import get_redis
-from app.core.security import origin_allowed, validate_ws_token
+from app.core.security import check_not_revoked, origin_allowed, validate_ws_token
 from app.db import repositories
 from app.db.dlq import WriteFailed
 
@@ -47,7 +48,7 @@ async def _authenticate(ws: WebSocket) -> tuple[str, str]:
     """Returns (username, last event id). Raises ValueError when refused."""
     try:
         first = await asyncio.wait_for(ws.receive_json(), AUTH_TIMEOUT_S)
-        user = validate_ws_token(str(first["token"]))
+        user = await check_not_revoked(validate_ws_token(str(first["token"])))
     except (TimeoutError, KeyError, TypeError, ValueError, HTTPException) as e:
         raise ValueError("not authenticated") from e
     after = str(first.get("after") or "0")
@@ -134,7 +135,7 @@ async def analysis_websocket(ws: WebSocket, job_id: str):
         _open[owner] += 1
 
         job = await repositories.jobs.load(job_id) if _JOB_ID_RE.match(job_id) else None
-        if job is None or job.user_id != user:
+        if job is None or not await can_open(job, user):
             await ws.close(code=4404, reason="Case not found")
             return
         await ws.send_json({"event": "CONNECTED", "job_id": job_id, "data": {}})

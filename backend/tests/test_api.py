@@ -24,7 +24,8 @@ PASSWORD = "correct-horse-battery"
 
 
 @pytest.fixture
-def client(monkeypatch, redis):
+def client(monkeypatch, redis, licence):
+    licence()
     async def graph(self, job_id):
         return {"nodes": [{"id": "person-1", "label": "Ann Lee", "type": "Person", "props": {"quote": "ran"}}],
                 "edges": []}

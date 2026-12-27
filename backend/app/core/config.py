@@ -23,6 +23,10 @@ class Settings(BaseSettings):
     # Comma-separated browser origins allowed to call the API cross-origin.
     cors_origins: str = "http://localhost:3000,http://localhost:5173"
 
+    # ── Product ────────────────────────────────────────────────────────
+    product_name: str = "CrimeScope"  # on exported reports
+    licence_key: str = ""  # empty: the Community plan, see app.core.licence
+
     # ── Accounts ───────────────────────────────────────────────────────
     admin_username: str = "admin"
     admin_password: str = "crimescope"

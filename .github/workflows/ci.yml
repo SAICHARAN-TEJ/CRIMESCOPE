@@ -33,7 +33,8 @@ jobs:
         with: { node-version: 22, cache: npm, cache-dependency-path: frontend/package-lock.json }
       - run: npm ci
       - run: npm audit --audit-level=high
-      - run: npm run build
+      - run: npm run build:site
+      - run: VITE_SITE=off npm run build
       - run: npx playwright install --with-deps chromium
       - run: npx playwright test
 
@@ -41,5 +42,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - run: for f in scripts/*.sh; do bash -n "$f" || exit 1; done
+      - name: Server settings are complete
+        run: scripts/install.sh --address test.example --ai local --prepare && docker compose config --quiet
       - run: cp .env.example .env && docker compose config --quiet
       - run: docker compose build

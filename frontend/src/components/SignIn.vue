@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { auth } from '@/api'
+import { BRAND } from '@/brand'
 import { messageOf } from '@/store'
 
 const username = ref('')
@@ -31,7 +32,7 @@ async function submit() {
 <template>
   <main class="sign-in">
     <form @submit.prevent="submit">
-      <router-link to="/" class="brand">CrimeScope</router-link>
+      <router-link to="/" class="brand">{{ BRAND }}</router-link>
       <h1>{{ creating ? 'Create your account' : 'Sign in' }}</h1>
       <label class="field">
         <span>Username</span>

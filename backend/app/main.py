@@ -16,6 +16,7 @@ from starlette.datastructures import MutableHeaders
 
 from app.api.auth import router as auth_router
 from app.api.router import router as api_router
+from app.api.team import router as team_router
 from app.api.websocket import router as ws_router
 from app.core.config import get_settings, validate_startup_security
 from app.core.logger import get_logger, setup_logging
@@ -124,6 +125,7 @@ async def database_unavailable(_: Request, exc: WriteFailed) -> JSONResponse:
 
 
 app.include_router(auth_router, prefix="/api/v1")
+app.include_router(team_router, prefix="/api/v1")
 app.include_router(api_router, prefix="/api/v1")
 app.include_router(ws_router)
 

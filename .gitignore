@@ -63,3 +63,16 @@ thoughts/
 
 # ── Deepwork orchestration state ───────────────────────────────────────
 .slim/deepwork/
+
+# Pricing thoughts and sales plans. This repository is public.
+docs/business/
+
+# The private key that signs customer licences
+*.licence-key.pem
+
+# A server installation
+certs/
+images.tar.gz
+ai-model.tar
+
+frontend/dist-server/

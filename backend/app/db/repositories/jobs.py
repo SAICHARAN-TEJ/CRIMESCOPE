@@ -30,7 +30,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import delete, func, select, update
 
 from app.db.dlq import WriteFailed, queue_failed_write, register_replayer
-from app.db.models import JOB_STATUSES, Job
+from app.db.models import JOB_STATUSES, CaseShare, Job
 from app.db.session import SessionLocal
 
 logger = logging.getLogger("crimescope.db.jobs")
@@ -91,13 +91,18 @@ async def load(job_id: str) -> Job | None:
         raise WriteFailed(f"job read failed: {job_id}") from e
 
 
-async def list_for_user(user_id: str, limit: int, offset: int) -> list[dict]:
-    """Newest first, without the large result column."""
+async def list_for_user(
+    user_id: str, limit: int, offset: int, *, shared: bool = False
+) -> list[dict]:
+    """Newest first, without the large result column. With shared: colleagues' cases too."""
+    visible = Job.user_id == user_id
+    if shared:
+        visible |= Job.id.in_(select(CaseShare.job_id).where(CaseShare.username == user_id))
     try:
         async with SessionLocal() as session:
             rows = await session.execute(
-                select(Job.id, Job.status, Job.question, Job.source_files, Job.created_at)
-                .where(Job.user_id == user_id)
+                select(Job.id, Job.user_id, Job.status, Job.question, Job.source_files, Job.created_at)
+                .where(visible)
                 .order_by(Job.created_at.desc(), Job.id)
                 .limit(limit)
                 .offset(offset)
@@ -105,6 +110,7 @@ async def list_for_user(user_id: str, limit: int, offset: int) -> list[dict]:
             return [
                 {
                     "job_id": r.id,
+                    "owner": r.user_id,
                     "status": r.status,
                     "question": r.question or "",
                     "files": [f.get("filename", "") for f in r.source_files or []],

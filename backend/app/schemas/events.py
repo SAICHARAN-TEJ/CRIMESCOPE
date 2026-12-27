@@ -199,6 +199,11 @@ class NewAccountRequest(BaseModel):
     """Account creation. The username becomes part of storage paths, so it is strict."""
     username: str = Field(pattern=r"^[a-z0-9][a-z0-9_.-]{2,31}$")
     password: str = Field(min_length=10, max_length=72)
+    is_admin: bool = False
+
+
+class ShareRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=64)
 
 
 class ChangePasswordRequest(BaseModel):

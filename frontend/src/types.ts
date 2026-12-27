@@ -4,6 +4,7 @@ export type Verification = 'quoted' | 'named' | 'unverified'
 
 export interface CaseSummary {
   job_id: string
+  owner?: string
   status: CaseStatus
   question: string
   files: string[]
@@ -95,6 +96,10 @@ export interface Message {
 
 export interface CaseDetail {
   job_id: string
+  owner?: string
+  /** False for a case that a colleague shared. */
+  mine?: boolean
+  shared_with?: string[]
   status: CaseStatus
   question: string
   files: { filename: string }[]
@@ -129,6 +134,27 @@ export interface WhatIf {
   } | null
 }
 
+export interface Team {
+  plan: 'community' | 'team' | 'enterprise'
+  state: 'active' | 'grace' | 'ended'
+  customer: string
+  expires: string | null
+  problem: string
+  seats: number
+  features: string[]
+  people: { username: string; is_admin: boolean; cases: number }[]
+}
+
+export interface Activity {
+  id: number
+  at: string
+  actor: string
+  action: string
+  target: string
+  detail: string
+  ip: string
+}
+
 /** One event of a running case. */
 export interface CaseEvent {
   event: string
@@ -143,6 +169,10 @@ export interface CaseSource {
   start(files: File[], question: string, progress: (name: string, percent: number) => void): Promise<string>
   retry(id: string): Promise<void>
   remove(id: string): Promise<void>
+  share(id: string, username: string): Promise<void>
+  unshare(id: string, username: string): Promise<void>
+  /** Saves the report as a Word file. */
+  download(id: string): Promise<void>
   people(id: string): Promise<Person[]>
   ask(id: string, message: string, conversationId?: string, personId?: string): Promise<{ conversation_id: string; message: string }>
   whatIf(id: string, hypothesis: string): Promise<string>

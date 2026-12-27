@@ -123,6 +123,37 @@ class EvidenceChunk(Base):
     content: Mapped[str] = mapped_column(Text, nullable=False)
 
 
+class CaseShare(Base):
+    """A colleague who may open someone's case."""
+
+    __tablename__ = "case_shares"
+
+    job_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("jobs.id", ondelete="CASCADE"), primary_key=True
+    )
+    username: Mapped[str] = mapped_column(Text, primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (Index("idx_case_shares_username", "username"),)
+
+
+class Activity(Base):
+    """Who did what. Rows are only ever added, and each one seals the row before it."""
+
+    __tablename__ = "activity"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    at: Mapped[str] = mapped_column(Text, nullable=False)  # exact text, it is part of the seal
+    actor: Mapped[str] = mapped_column(Text, nullable=False)
+    action: Mapped[str] = mapped_column(Text, nullable=False)
+    target: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    detail: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    ip: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    seal: Mapped[str] = mapped_column(Text, nullable=False)
+
+
 class Scenario(Base):
     __tablename__ = "scenarios"
 

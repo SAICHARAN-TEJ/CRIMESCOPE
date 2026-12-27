@@ -4,6 +4,7 @@ import { account, apiSource, resume } from '@/api'
 import AccountDialog from '@/components/AccountDialog.vue'
 import Icon from '@/components/Icon.vue'
 import SignIn from '@/components/SignIn.vue'
+import TeamView from '@/components/TeamView.vue'
 import Workspace from '@/components/Workspace.vue'
 
 const ready = ref(false)
@@ -22,6 +23,7 @@ onMounted(async () => {
         <template #account>
           <button type="button" class="btn account" @click="dialog?.open()"><Icon name="person" />{{ account.username }}</button>
         </template>
+        <template v-if="$route.name === 'team'" #empty><TeamView /></template>
       </Workspace>
       <AccountDialog ref="dialog" />
     </div>

@@ -2,7 +2,7 @@
 import { ref } from 'vue'
 import { API_BASE_URL } from '@/config'
 import { watchCase } from '@/live'
-import type { CaseSource } from '@/types'
+import type { Activity, CaseSource, Team } from '@/types'
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) {
@@ -42,7 +42,7 @@ async function send<T>(method: string, path: string, body?: unknown): Promise<T>
       body: body === undefined ? undefined : JSON.stringify(body),
     })
   } catch {
-    throw new ApiError('CrimeScope cannot be reached. Check your connection and try again.', 0)
+    throw new ApiError('The server cannot be reached. Check your connection and try again.', 0)
   }
   if (response.status === 204) return undefined as T
   const data = await response.json().catch(() => null)
@@ -50,7 +50,7 @@ async function send<T>(method: string, path: string, body?: unknown): Promise<T>
   const detail = data?.detail
   if (Array.isArray(detail)) throw new ApiError(detail[0]?.msg ?? 'Some fields are not valid.', response.status)
   // A page instead of an answer means there is no API at this address.
-  throw new ApiError(typeof detail === 'string' ? detail : 'CrimeScope is not available right now.', response.status)
+  throw new ApiError(typeof detail === 'string' ? detail : 'The service is not available right now.', response.status)
 }
 
 /** Uses the session cookie to get a new access token. Many callers share one request. */
@@ -89,7 +89,33 @@ export const auth = {
   async changePassword(current_password: string, new_password: string) {
     useToken(await call<Token>('POST', '/auth/password', { current_password, new_password }))
   },
-  addPerson: (username: string, password: string) => call('POST', '/auth/users', { username, password }),
+  addPerson: (username: string, password: string, is_admin: boolean) =>
+    call('POST', '/auth/users', { username, password, is_admin }),
+}
+
+export const team = {
+  get: () => call<Team>('GET', '/team'),
+  remove: (username: string) => call('DELETE', `/team/${encodeURIComponent(username)}`),
+  activity: async (before?: number) =>
+    (await call<{ rows: Activity[] }>('GET', `/team/activity${before ? `?before=${before}` : ''}`)).rows,
+  check: () => call<{ rows: number; intact: boolean; broken_at: string | null; latest_seal: string }>('GET', '/team/activity/check'),
+  export: () => save('/team/activity.csv', 'activity.csv'),
+}
+
+/** A link cannot carry the access token, so the file is fetched first and then saved. */
+async function save(path: string, name: string) {
+  const get = () => fetch(API_BASE_URL + path, { credentials: 'include', headers: { Authorization: `Bearer ${token}` } })
+  let response = await get().catch(() => null)
+  if (response?.status === 401 && (await resume())) response = await get().catch(() => null)
+  if (!response?.ok) {
+    const detail = (await response?.json().catch(() => null))?.detail
+    throw new ApiError(typeof detail === 'string' ? detail : 'The file could not be downloaded.', response?.status ?? 0)
+  }
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(await response.blob())
+  link.download = name
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(link.href), 10_000)
 }
 
 /** Sends one file straight to storage. fetch cannot report upload progress, XHR can. */
@@ -127,6 +153,9 @@ export const apiSource: CaseSource = {
   },
   retry: (id) => call('POST', `/analysis/${id}/retry`),
   remove: (id) => call('DELETE', `/analysis/${id}`),
+  share: (id, username) => call('POST', `/analysis/${id}/share`, { username }),
+  unshare: (id, username) => call('DELETE', `/analysis/${id}/share/${encodeURIComponent(username)}`),
+  download: (id) => save(`/analysis/${id}/report.docx`, `case-${id.slice(0, 8)}.docx`),
   people: async (id) => (await call<{ personas: any[] }>('POST', `/analysis/${id}/personas`)).personas,
   ask: (id, message, conversation_id, persona_id) =>
     call('POST', '/chat', { job_id: id, message, conversation_id, persona_id }),

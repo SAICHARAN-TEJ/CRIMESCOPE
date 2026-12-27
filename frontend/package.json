@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vue-tsc -b && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "build:site": "vue-tsc -b && vite build --ssrManifest && vite build --ssr src/entry-server.ts --outDir dist-server && node scripts/prerender.mjs"
   },
   "dependencies": {
     "pinia": "^3.0.2",

@@ -1,0 +1,40 @@
+/** Writes each public page as finished HTML, plus sitemap.xml and robots.txt. Runs after both vite builds. */
+import { readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { headOf, PAGES, render, SITE_URL } from '../dist-server/entry-server.js'
+
+const manifest = JSON.parse(await readFile('dist/.vite/ssr-manifest.json', 'utf8'))
+const shell = await readFile('dist/index.html', 'utf8')
+const fill = (head, body, noindex) => {
+  const page = shell
+    .replace(/<title>.*<\/title>/, () => (noindex ? '<meta name="robots" content="noindex" />\n  ' : '') + head)
+    .replace(/\s*<meta name="description"[^>]*>/, '')
+    .replace('<div id="app"></div>', () => `<div id="app">${body}</div>`)
+  if (page === shell) throw new Error('index.html no longer has the parts to fill in')
+  return page
+}
+const styles = (modules) =>
+  [...new Set(modules.flatMap((m) => manifest[m] ?? []))]
+    .filter((f) => f.endsWith('.css'))
+    .map((f) => `\n  <link rel="stylesheet" href="${f}" />`).join('')
+
+for (const page of PAGES) {
+  const { html, modules } = await render(page.path)
+  if (html.length < 2000) throw new Error(`${page.path} is nearly empty`)
+  await writeFile(`dist/${page.path === '/' ? 'home' : page.path.slice(1)}.html`, fill(headOf(page) + styles(modules), html))
+}
+const missing = await render('/no-such-page')
+await writeFile('dist/404.html', fill('<title>Page not found</title>' + styles(missing.modules), missing.html, true))
+// The app and the demo have no content of their own to find.
+await writeFile('dist/shell.html', shell.replace('</title>', '</title>\n  <meta name="robots" content="noindex" />'))
+await rename('dist/home.html', 'dist/index.html')
+
+const today = new Date().toISOString().slice(0, 10)
+await writeFile('dist/sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+${PAGES.map((p) => `  <url><loc>${SITE_URL}${p.path}</loc><lastmod>${today}</lastmod></url>`).join('\n')}
+</urlset>
+`)
+await writeFile('dist/robots.txt', `User-agent: *\nAllow: /\n\nSitemap: ${SITE_URL}/sitemap.xml\n`)
+await rm('dist-server', { recursive: true })
+await rm('dist/.vite', { recursive: true })
+console.log(`${PAGES.length} pages written`)

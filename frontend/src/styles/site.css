@@ -1,0 +1,19 @@
+/* Shared by the public pages. The app does not load this. */
+:root { --side: clamp(1.25rem, 5vw, 4rem); }
+.wrap { width: min(76rem, 100%); margin-inline: auto; padding-inline: var(--side); }
+.lead { padding-block: clamp(3rem, 9vh, 6rem) clamp(2rem, 5vh, 3.5rem); }
+.lead h1 { max-width: 18ch; font-size: clamp(2.5rem, 6vw, 4.5rem); line-height: 1.04; letter-spacing: -0.033em; }
+.lead > p { max-width: 40rem; margin-top: 1.5rem; font-size: 1.3125rem; line-height: 1.45; letter-spacing: -0.012em; color: var(--ink-2); }
+.lead .btn { margin-top: 1.75rem; margin-right: 0.6rem; }
+.split { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 1.5rem 3rem; padding-block: clamp(2.5rem, 7vh, 4.5rem); }
+.split > h2, .big { font-size: clamp(1.75rem, 3.6vw, 2.75rem); line-height: 1.1; letter-spacing: -0.026em; }
+.split > div { display: grid; gap: 1.1rem; align-content: start; max-width: 40rem; font-size: 1.125rem; line-height: 1.55; min-width: 0; }
+.split > div > * { min-width: 0; }
+.split h3 { margin-top: 0.75rem; font-size: 1.1875rem; }
+.split h3:first-child { margin-top: 0.35rem; }
+.dots { display: grid; gap: 0.6rem; padding-left: 1.2rem; list-style: disc; }
+.sheet { padding: clamp(1.25rem, 3vw, 2.25rem); border-radius: 6px; background: var(--bg-raised); box-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.14), 0 16px 40px rgb(0 0 0 / 0.1); font-size: 1.0625rem; line-height: 1.75; }
+.sheet small { display: block; margin-bottom: 0.4rem; color: var(--ink-2); font-size: 0.875rem; }
+.term { overflow-x: auto; padding: 1rem 1.25rem; border-radius: var(--r-m); background: var(--bg-soft); font: 0.9375rem/1.65 ui-monospace, "Cascadia Mono", Consolas, monospace; white-space: pre; }
+@media (max-width: 56rem) { .split { grid-template-columns: minmax(0, 1fr); } }
+@media (prefers-color-scheme: dark) { .sheet { box-shadow: 0 0 0 0.5px rgb(255 255 255 / 0.18); } }

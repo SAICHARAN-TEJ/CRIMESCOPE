@@ -163,7 +163,27 @@ async def get_current_user(
             detail="Invalid authentication credentials",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    return decode_token(credentials.credentials)
+    return await check_not_revoked(decode_token(credentials.credentials))
+
+
+def _revoked_key(username: str) -> str:
+    return f"crimescope:revoked:{username}"
+
+
+async def revoke_tokens(username: str) -> None:
+    """Refuse every access token handed out until now. Raises RedisError."""
+    ttl = get_settings().jwt_expire_minutes * 60 + 60
+    await _redis().set(_revoked_key(username), int(time.time()) + 1, ex=ttl)
+
+
+async def check_not_revoked(user: dict[str, Any]) -> dict[str, Any]:
+    try:
+        since = await _redis().get(_revoked_key(user["sub"]))
+    except (RedisError, OSError):
+        return user  # tokens end after 15 minutes anyway, and most requests need Redis
+    if since and user.get("iat", 0) < int(since):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Not signed in")
+    return user
 
 
 async def get_admin_user(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:

@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 
-/** Needs a running stack with ALLOW_SIGNUP=true. Turn on with E2E_STACK=1. */
+/** Needs a running stack with ALLOW_SIGNUP=true and a free place in its plan. Turn on with E2E_STACK=1. */
 test.skip(!process.env.E2E_STACK, 'Set E2E_STACK=1 with a running stack')
 
 test('a person works through a whole case', async ({ page }) => {

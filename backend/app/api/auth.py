@@ -9,6 +9,7 @@ from redis.exceptions import RedisError
 from sqlalchemy.exc import IntegrityError
 
 from app.core.config import get_settings
+from app.core.licence import get_licence
 from app.core.logger import get_logger
 from app.core.security import (
     SESSION_COOKIE,
@@ -82,6 +83,8 @@ async def login(req: LoginRequest, request: Request, response: Response):
     await rate_limiter.hit(f"login:{ip}:{username.lower()}", 10, 900, fail_closed=True)
     user = await repositories.users.get_by_username(username)
     if not await check_password_async(req.password, user.password_hash if user else None):
+        # People type passwords into the wrong field, so unknown names are not kept.
+        await repositories.activity.record(username if user else "(unknown)", "sign_in_failed", ip=ip)
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "The username or password is not correct")
     if needs_rehash(user.password_hash):
         try:
@@ -89,7 +92,9 @@ async def login(req: LoginRequest, request: Request, response: Response):
             await repositories.users.update_password_hash(user.id, new_hash)
         except (WriteFailed, ValueError):
             logger.warning("Password hash upgrade postponed")
-    return await _start_session(response, user)
+    token = await _start_session(response, user)
+    await repositories.activity.record(username, "signed_in", ip=ip)
+    return token
 
 
 @router.post("/refresh", response_model=TokenResponse, dependencies=[Depends(require_known_origin)])
@@ -127,11 +132,15 @@ async def logout(
     )
 
 
-async def _create(req: NewAccountRequest) -> User:
+async def _create(req: NewAccountRequest, *, is_admin: bool = False) -> User:
     _check_password_choice(req.username, req.password)
+    # shortcut: two requests at the same moment can pass this and exceed the plan by one
+    seats = get_licence().allowed_seats
+    if await repositories.users.count() >= seats:
+        raise HTTPException(402, f"Your plan is for {seats} people")
     try:
         return await repositories.users.create_user(
-            req.username, await hash_password_async(req.password)
+            req.username, await hash_password_async(req.password), is_admin=is_admin
         )
     except IntegrityError as e:
         raise HTTPException(409, "This username is taken") from e
@@ -145,13 +154,21 @@ async def register(req: NewAccountRequest, request: Request, response: Response)
     if not get_settings().allow_signup:
         raise HTTPException(403, "New accounts are created by an administrator")
     await rate_limiter.hit(f"register:{client_ip(request)}", 10, 3600, fail_closed=True)
-    return await _start_session(response, await _create(req))
+    user = await _create(req)  # never an administrator, whatever the request says
+    await repositories.activity.record(user.username, "account_created", ip=client_ip(request))
+    return await _start_session(response, user)
 
 
 @router.post("/users", status_code=201)
-async def add_user(req: NewAccountRequest, _: dict[str, Any] = Depends(get_admin_user)):
+async def add_user(
+    req: NewAccountRequest, request: Request, me: dict[str, Any] = Depends(get_admin_user)
+):
     """An administrator creates an account for someone."""
-    user = await _create(req)
+    user = await _create(req, is_admin=req.is_admin)
+    await repositories.activity.record(
+        me["sub"], "person_added", user.username, "administrator" if req.is_admin else "",
+        client_ip(request),
+    )
     return {"username": user.username}
 
 
@@ -159,7 +176,8 @@ async def add_user(req: NewAccountRequest, _: dict[str, Any] = Depends(get_admin
     "/password", response_model=TokenResponse, dependencies=[Depends(require_known_origin)]
 )
 async def change_password(
-    req: ChangePasswordRequest, response: Response, me: dict[str, Any] = Depends(get_current_user)
+    req: ChangePasswordRequest, request: Request, response: Response,
+    me: dict[str, Any] = Depends(get_current_user),
 ):
     """Change the password and sign out everywhere else."""
     username = me["sub"]
@@ -169,6 +187,7 @@ async def change_password(
         raise HTTPException(400, "The current password is not correct")
     _check_password_choice(username, req.new_password)
     await repositories.users.update_password_hash(user.id, await hash_password_async(req.new_password))
+    await repositories.activity.record(username, "password_changed", ip=client_ip(request))
     try:
         await sessions.end_all(username)
     except (RedisError, OSError) as e:

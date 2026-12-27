@@ -126,8 +126,20 @@ export const useCases = defineStore('cases', () => {
     await refresh()
   }
 
+  async function setShared(work: Promise<void>, change: (names: string[]) => string[]) {
+    const id = current.value?.job_id
+    await work
+    if (current.value && current.value.job_id === id) {
+      current.value = { ...current.value, shared_with: change(current.value.shared_with ?? []) }
+    }
+  }
+  const share = (name: string) =>
+    setShared(source.share(current.value!.job_id, name), (all) => [...new Set([...all, name])].sort())
+  const unshare = (name: string) =>
+    setShared(source.unshare(current.value!.job_id, name), (all) => all.filter((n) => n !== name))
+
   return {
     cases, listProblem, current, loading, problem, liveProblem, stages, files, sections, running,
-    api, use, close, refresh, open, loadSections, retry, remove,
+    api, use, close, refresh, open, loadSections, retry, remove, share, unshare,
   }
 })

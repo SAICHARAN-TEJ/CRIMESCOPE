@@ -1,8 +1,8 @@
 """
 CrimeScope — cases API.
 
-Every case belongs to one person. Someone else's case answers 404, the same as a
-case that does not exist.
+Every case belongs to one person, who can share it with colleagues. Any other case
+answers 404, the same as a case that does not exist.
 """
 
 from __future__ import annotations
@@ -12,12 +12,14 @@ import time
 from typing import Any
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from redis.exceptions import RedisError
 from sqlalchemy import text
 
+from app.api.access import can_open, log, log_visit
 from app.api.dependencies import ai_rate_limit, inject_correlation_id, rate_limit
 from app.core.config import get_settings
+from app.core.licence import EXPORT, SHARING, get_licence, require_feature
 from app.core.logger import get_logger
 from app.core.redis_client import get_redis
 from app.core.security import get_current_user, sanitize_input
@@ -28,6 +30,7 @@ from app.db.session import engine
 from app.engine import llm
 from app.engine.agents.persona import get_default_personas, materialize_graph_personas
 from app.engine.agents.report import ReportAgent
+from app.engine.export import report_docx
 from app.engine.text import body, source_of
 from app.graph.driver import GraphUnavailable, get_neo4j
 from app.schemas.events import (
@@ -41,6 +44,7 @@ from app.schemas.events import (
     PersonaMaterializeResponse,
     PresignedURLResponse,
     ScenarioRequest,
+    ShareRequest,
     UploadInitRequest,
 )
 from app.storage.minio_client import UPLOAD_EXPIRY_S, StorageError, get_minio
@@ -52,8 +56,17 @@ CurrentUser = Depends(get_current_user)
 
 
 async def _own_job(job_id: str, user: dict[str, Any]) -> Job:
+    """For changing, sharing or deleting a case."""
+    job = await _open_job(job_id, user)
+    if job.user_id != user["sub"]:
+        raise HTTPException(403, "Only the owner of the case can do this")
+    return job
+
+
+async def _open_job(job_id: str, user: dict[str, Any]) -> Job:
+    """For reading and questioning: one's own cases, and those a colleague shared."""
     job = await repositories.jobs.load(job_id)
-    if job is None or job.user_id != user["sub"]:
+    if job is None or not await can_open(job, user["sub"]):
         raise HTTPException(404, "Case not found")
     return job
 
@@ -126,7 +139,9 @@ async def _check_quota(user_id: str) -> None:
     "/analysis/start", response_model=JobResponse, status_code=status.HTTP_202_ACCEPTED,
     tags=["Cases"], dependencies=[Depends(ai_rate_limit)],
 )
-async def start_analysis(req: AnalysisStartRequest, user: dict[str, Any] = CurrentUser):
+async def start_analysis(
+    req: AnalysisStartRequest, request: Request, user: dict[str, Any] = CurrentUser
+):
     """Start a case from files uploaded with /upload/presign."""
     user_id, s = user["sub"], get_settings()
     keys = [f.object_key for f in req.files]
@@ -158,6 +173,7 @@ async def start_analysis(req: AnalysisStartRequest, user: dict[str, Any] = Curre
         {**f.model_dump(), "file_size": size} for f, size in zip(req.files, sizes, strict=True)
     ]
     await repositories.jobs.create(job_id, user_id, files, question=req.question.strip())
+    await log(request, user, "case_started", job_id, f"{len(files)} files")
     await _queue(job_id, 0)
     return JobResponse(job_id=job_id, status=JobStatus.QUEUED, ws_url=f"/ws/analysis/{job_id}")
 
@@ -169,14 +185,21 @@ async def list_cases(
     user: dict[str, Any] = CurrentUser,
 ):
     """Your cases, newest first."""
-    return {"cases": await repositories.jobs.list_for_user(user["sub"], limit, offset)}
+    return {"cases": await repositories.jobs.list_for_user(
+        user["sub"], limit, offset, shared=SHARING in get_licence().features
+    )}
 
 
 @router.get("/analysis/{job_id}", tags=["Cases"], dependencies=[Depends(rate_limit)])
-async def get_case(job_id: str, user: dict[str, Any] = CurrentUser):
-    job = await _own_job(job_id, user)
+async def get_case(job_id: str, request: Request, user: dict[str, Any] = CurrentUser):
+    job = await _open_job(job_id, user)
+    await log_visit(request, user, "case_opened", job_id)
+    mine = job.user_id == user["sub"]
     return {
         "job_id": job.id,
+        "owner": job.user_id,
+        "mine": mine,
+        "shared_with": await repositories.shares.people(job_id) if mine else [],
         "status": job.status,
         "question": job.question or "",
         "files": [
@@ -190,9 +213,10 @@ async def get_case(job_id: str, user: dict[str, Any] = CurrentUser):
 
 
 @router.get("/analysis/{job_id}/evidence", tags=["Cases"], dependencies=[Depends(rate_limit)])
-async def get_evidence_text(job_id: str, user: dict[str, Any] = CurrentUser):
+async def get_evidence_text(job_id: str, request: Request, user: dict[str, Any] = CurrentUser):
     """The text that was read from the evidence, so every quote can be shown in place."""
-    await _own_job(job_id, user)
+    await _open_job(job_id, user)
+    await log_visit(request, user, "evidence_read", job_id)
     return {
         "sections": [
             {"source": source_of(c), "text": body(c)}
@@ -205,7 +229,7 @@ async def get_evidence_text(job_id: str, user: dict[str, Any] = CurrentUser):
     "/analysis/{job_id}/retry", response_model=JobResponse, status_code=status.HTTP_202_ACCEPTED,
     tags=["Cases"], dependencies=[Depends(ai_rate_limit)],
 )
-async def retry_analysis(job_id: str, user: dict[str, Any] = CurrentUser):
+async def retry_analysis(job_id: str, request: Request, user: dict[str, Any] = CurrentUser):
     """Run a failed or incomplete case again."""
     await _own_job(job_id, user)
     await _check_quota(user["sub"])
@@ -214,6 +238,7 @@ async def retry_analysis(job_id: str, user: dict[str, Any] = CurrentUser):
         raise HTTPException(404, "Case not found")
     if conflict:
         raise HTTPException(409, "Only failed or incomplete cases can run again")
+    await log(request, user, "case_run_again", job_id)
     try:
         await get_redis().clear_events(job_id)
     except (RedisError, OSError):
@@ -225,7 +250,7 @@ async def retry_analysis(job_id: str, user: dict[str, Any] = CurrentUser):
 @router.delete(
     "/analysis/{job_id}", status_code=204, tags=["Cases"], dependencies=[Depends(rate_limit)]
 )
-async def delete_case(job_id: str, user: dict[str, Any] = CurrentUser):
+async def delete_case(job_id: str, request: Request, user: dict[str, Any] = CurrentUser):
     """Delete a case with its files, graph, text and conversations."""
     job = await _own_job(job_id, user)
     if job.status in repositories.jobs.ACTIVE:
@@ -239,12 +264,62 @@ async def delete_case(job_id: str, user: dict[str, Any] = CurrentUser):
     except (StorageError, GraphUnavailable, RedisError, OSError) as e:
         raise HTTPException(503, "The case could not be deleted completely. Try again") from e
     await repositories.jobs.remove(job_id)
+    await log(request, user, "case_deleted", job_id)
     return Response(status_code=204)
+
+
+# ── Sharing and export ────────────────────────────────────────────────────
+
+
+@router.post(
+    "/analysis/{job_id}/share", status_code=204, tags=["Cases"], dependencies=[Depends(rate_limit)]
+)
+async def share_case(
+    job_id: str, req: ShareRequest, request: Request, user: dict[str, Any] = CurrentUser
+):
+    """Let a colleague read and question a case. Only the owner can delete it."""
+    require_feature(SHARING)
+    await _own_job(job_id, user)
+    username = req.username.strip()
+    if username == user["sub"]:
+        raise HTTPException(422, "This is your own case")
+    if await repositories.users.get_by_username(username) is None:
+        raise HTTPException(404, "There is no such person")
+    await repositories.shares.add(job_id, username)
+    await log(request, user, "case_shared", job_id, username)
+
+
+@router.delete(
+    "/analysis/{job_id}/share/{username}", status_code=204, tags=["Cases"],
+    dependencies=[Depends(rate_limit)],
+)
+async def stop_sharing(
+    job_id: str, username: str, request: Request, user: dict[str, Any] = CurrentUser
+):
+    """Works in every plan: taking access away is never held back."""
+    await _own_job(job_id, user)
+    await repositories.shares.remove(job_id, username)
+    await log(request, user, "case_unshared", job_id, username)
+
+
+@router.get("/analysis/{job_id}/report.docx", tags=["Cases"], dependencies=[Depends(rate_limit)])
+async def download_report(job_id: str, request: Request, user: dict[str, Any] = CurrentUser):
+    require_feature(EXPORT)
+    job = await _open_job(job_id, user)
+    data = await asyncio.to_thread(
+        report_docx, job_id, job.question or "", _finished(job), user["sub"]
+    )
+    await log(request, user, "report_exported", job_id)
+    return Response(
+        data,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": f'attachment; filename="case-{job_id[:8]}.docx"'},
+    )
 
 
 @router.get("/graph/{job_id}", tags=["Cases"], dependencies=[Depends(rate_limit)])
 async def get_graph(job_id: str, user: dict[str, Any] = CurrentUser):
-    await _own_job(job_id, user)
+    await _open_job(job_id, user)
     return await _graph(job_id)
 
 
@@ -268,7 +343,7 @@ async def list_personas():
 )
 async def people_in_case(job_id: str, user: dict[str, Any] = CurrentUser):
     """People in the case graph whose record can be questioned."""
-    await _own_job(job_id, user)
+    await _open_job(job_id, user)
     graph = await _graph(job_id)
     people = materialize_graph_personas(graph, max_personas=20)
     return PersonaMaterializeResponse(
@@ -291,12 +366,13 @@ async def people_in_case(job_id: str, user: dict[str, Any] = CurrentUser):
 @router.post(
     "/chat", response_model=ChatResponse, tags=["Questions"], dependencies=[Depends(ai_rate_limit)]
 )
-async def send_chat(req: ChatRequest, user: dict[str, Any] = CurrentUser):
+async def send_chat(req: ChatRequest, request: Request, user: dict[str, Any] = CurrentUser):
     """Ask about a case, or question one person's record."""
-    result = _finished(await _own_job(req.job_id, user))
+    result = _finished(await _open_job(req.job_id, user))
     message = sanitize_input(req.message)
     if not message:
         raise HTTPException(422, "Type a question first")
+    await log(request, user, "question_asked", req.job_id)
 
     if req.persona_id:
         people = materialize_graph_personas(await _graph(req.job_id), max_personas=500)
@@ -343,7 +419,7 @@ async def send_chat(req: ChatRequest, user: dict[str, Any] = CurrentUser):
     "/scenario", status_code=status.HTTP_202_ACCEPTED, tags=["Questions"],
     dependencies=[Depends(ai_rate_limit)],
 )
-async def ask_what_if(req: ScenarioRequest, user: dict[str, Any] = CurrentUser):
+async def ask_what_if(req: ScenarioRequest, request: Request, user: dict[str, Any] = CurrentUser):
     """Test a hypothesis. Read the outcome from GET /scenario/{id}."""
     from app.engine.tasks import run_scenario
 
@@ -351,10 +427,11 @@ async def ask_what_if(req: ScenarioRequest, user: dict[str, Any] = CurrentUser):
         raise HTTPException(403, "What-if questions are turned off")
     if not get_settings().openrouter_api_key:
         raise HTTPException(503, str(llm.LLMUnavailable("No AI key is configured")))
-    _finished(await _own_job(req.job_id, user))
+    _finished(await _open_job(req.job_id, user))
     hypothesis = sanitize_input(req.hypothesis)
     if not hypothesis:
         raise HTTPException(422, "Type a hypothesis first")
+    await log(request, user, "what_if_asked", req.job_id)
     scenario_id = f"scenario-{uuid4().hex}"
     await repositories.scenarios.create(
         scenario_id, req.job_id, {"hypothesis": hypothesis}, status="pending"
@@ -372,7 +449,7 @@ async def get_scenario(scenario_id: str, user: dict[str, Any] = CurrentUser):
     scenario = await repositories.scenarios.get(scenario_id)
     if scenario is None:
         raise HTTPException(404, "Question not found")
-    await _own_job(scenario.job_id, user)
+    await _open_job(scenario.job_id, user)
     return {
         "scenario_id": scenario.id,
         "job_id": scenario.job_id,

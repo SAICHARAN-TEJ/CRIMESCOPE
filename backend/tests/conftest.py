@@ -108,6 +108,34 @@ def redis(monkeypatch):
 
 
 @pytest.fixture
+def licence(monkeypatch, tmp_path):
+    """Signs licences the way scripts/licence.py does, with a key made for the test."""
+    import importlib.util
+    from pathlib import Path
+
+    from app.core import licence as app_licence
+    from app.core.config import get_settings
+
+    spec = importlib.util.spec_from_file_location(
+        "seller", Path(__file__).parents[2] / "scripts" / "licence.py"
+    )
+    seller = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(seller)
+    private, public = tmp_path / "private.pem", tmp_path / "public.pem"
+    seller.new_key(private, public)
+    monkeypatch.setattr(app_licence, "PUBLIC_KEY_FILE", public)
+    app_licence.read_licence.cache_clear()
+
+    def use(plan="enterprise", people=10_000, days=30, key=None) -> str:
+        key = key or seller.issue(private, "Example & Partners", plan, people, days)
+        monkeypatch.setattr(get_settings(), "licence_key", key)
+        return key
+
+    yield use
+    app_licence.read_licence.cache_clear()
+
+
+@pytest.fixture
 def model(monkeypatch):
     """Answers model calls. Set `model.reply` to a function (system, user) -> str or dict."""
     import json

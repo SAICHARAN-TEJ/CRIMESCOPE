@@ -9,7 +9,9 @@ import Icon from './Icon.vue'
 import NewCase from './NewCase.vue'
 import ProgressView from './ProgressView.vue'
 import ReportView from './ReportView.vue'
+import ShareDialog from './ShareDialog.vue'
 import WhatIfView from './WhatIfView.vue'
+import { BRAND } from '@/brand'
 import { isRunning, messageOf, useCases } from '@/store'
 import type { CaseSource, CaseSummary } from '@/types'
 
@@ -27,7 +29,9 @@ const asking = ref(false)
 const listOpen = ref(false)
 const actionProblem = ref('')
 const confirmDialog = ref<HTMLDialogElement>()
+const shareDialog = ref<InstanceType<typeof ShareDialog>>()
 const heading = ref<HTMLElement>()
+const mine = computed(() => current.value?.mine !== false)
 
 const current = computed(() => cases.current)
 const result = computed(() => (cases.running ? null : current.value?.result))
@@ -86,7 +90,7 @@ const remove = () => act(async () => {
     <div v-if="listOpen" class="shade" @click="listOpen = false" />
     <nav class="sidebar" :class="{ open: listOpen }" aria-label="Cases">
       <header>
-        <router-link to="/" class="brand">CrimeScope</router-link>
+        <router-link to="/" class="brand">{{ BRAND }}</router-link>
         <button type="button" class="icon-btn only-narrow" aria-label="Close list" @click="listOpen = false"><Icon name="close" /></button>
       </header>
       <router-link v-if="!demo" :to="base" class="btn new"><Icon name="plus" :size="18" />New case</router-link>
@@ -115,10 +119,13 @@ const remove = () => act(async () => {
           <h1 ref="heading">{{ title(current) }}</h1>
           <div class="actions">
             <button v-if="result?.entities.length || result?.report" class="btn" :aria-expanded="asking" @click="asking = !asking"><Icon name="chat" :size="18" />Ask</button>
-            <button v-if="!cases.running && current.status !== 'completed'" class="btn primary" @click="act(cases.retry)">Run again</button>
-            <button v-if="!cases.running && !demo" class="btn danger" @click="confirmDialog?.showModal()">Delete</button>
+            <button v-if="result?.report && !demo" class="btn" @click="act(() => cases.api().download(current!.job_id))">Word file</button>
+            <button v-if="mine && !demo" class="btn" @click="shareDialog?.open()">Share</button>
+            <button v-if="mine && !cases.running && current.status !== 'completed'" class="btn primary" @click="act(cases.retry)">Run again</button>
+            <button v-if="mine && !cases.running && !demo" class="btn danger" @click="confirmDialog?.showModal()">Delete</button>
           </div>
         </header>
+        <p v-if="!mine" class="soft">Shared by {{ current.owner }}</p>
         <p v-if="actionProblem" class="note bad" role="alert">{{ actionProblem }}</p>
 
         <ProgressView v-if="cases.running" />
@@ -159,6 +166,7 @@ const remove = () => act(async () => {
 
     <div v-if="asking && current" class="side"><AskPanel :key="current.job_id" @close="asking = false" /></div>
 
+    <ShareDialog v-if="!demo" ref="shareDialog" />
     <dialog ref="confirmDialog" aria-labelledby="delete-title">
       <div class="stack">
         <h2 id="delete-title">Delete this case?</h2>

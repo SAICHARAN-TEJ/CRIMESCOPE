@@ -54,6 +54,9 @@ export function demoSource(): CaseSource {
     start: async () => DEMO_ID,
     retry: async () => {},
     remove: async () => {},
+    share: async () => {},
+    unshare: async () => {},
+    download: async () => {},
     people: async () => [
       { persona_id: 'hale', name: 'Marcus Hale', role: '' },
       { persona_id: 'lee', name: 'Jordan Lee', role: '' },
