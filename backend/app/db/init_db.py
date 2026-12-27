@@ -28,7 +28,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.core.config import get_settings
 from app.core.logger import get_logger
-from app.core.security import hash_password
+from app.core.passwords import hash_password
 from app.db import models  # noqa: F401  — registers all ORM models on Base.metadata
 from app.db.models import User
 from app.db.repositories import users as users_repo

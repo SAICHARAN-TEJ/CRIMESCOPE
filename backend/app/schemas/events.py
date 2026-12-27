@@ -7,11 +7,12 @@ Strictly typed for OpenAPI generation and runtime validation.
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from enum import Enum
-from typing import Any
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 # ── Enums ─────────────────────────────────────────────────────────────────
 
@@ -168,14 +169,25 @@ class AgentWaitingData(BaseModel):
 # ── API Request Models ────────────────────────────────────────────────────
 
 
-class UploadInitRequest(BaseModel):
+class RequestBody(BaseModel):
+    """Postgres cannot store the zero byte, and no honest text contains one."""
+
+    @field_validator("*", mode="before")
+    @classmethod
+    def _no_zero_byte(cls, value: Any) -> Any:
+        if isinstance(value, str) and "\x00" in value:
+            raise ValueError("contains a character that is not allowed")
+        return value
+
+
+class UploadInitRequest(RequestBody):
     """Request to get a pre-signed upload URL from MinIO."""
     filename: str = Field(min_length=1, max_length=255)
     content_type: str = Field(default="application/octet-stream", max_length=128)
     file_size: int = Field(gt=0)
 
 
-class UploadCompleteRequest(BaseModel):
+class UploadCompleteRequest(RequestBody):
     """Notify backend that upload to MinIO is done."""
     object_key: str = Field(max_length=512)
     filename: str = Field(max_length=255)
@@ -183,42 +195,109 @@ class UploadCompleteRequest(BaseModel):
     file_size: int = Field(default=0, ge=0)
 
 
-class AnalysisStartRequest(BaseModel):
+class AnalysisStartRequest(RequestBody):
     """Start a new case. The server chooses the case id."""
     files: list[UploadCompleteRequest] = Field(min_length=1)
     question: str = Field(default="", max_length=2000)
 
 
-class LoginRequest(BaseModel):
-    """Login credentials."""
-    username: str = Field(min_length=1, max_length=64)
-    password: str = Field(min_length=1, max_length=256)
+Ticket = Annotated[str, Field(min_length=20, max_length=100, pattern=r"^[A-Za-z0-9_-]+$")]
+Code = Annotated[str, Field(pattern=r"^[0-9]{6}$")]
+# The username becomes part of storage paths, so it is strict.
+Username = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_.-]{2,31}$")]
+Password = Annotated[str, Field(min_length=1, max_length=256)]
 
 
-class NewAccountRequest(BaseModel):
-    """Account creation. The username becomes part of storage paths, so it is strict."""
-    username: str = Field(pattern=r"^[a-z0-9][a-z0-9_.-]{2,31}$")
-    password: str = Field(min_length=10, max_length=72)
+class LoginRequest(RequestBody):
+    """The username or the proven e-mail address."""
+    username: str = Field(min_length=1, max_length=254)
+    password: Password
+
+
+class EmailRequest(RequestBody):
+    email: str = Field(min_length=3, max_length=254)
+
+
+class CodeRequest(RequestBody):
+    """A code from an e-mail, for the request it was sent for."""
+    request: Ticket
+    code: Code
+
+
+class SignUpRequest(RequestBody):
+    ticket: Ticket
+    username: Username
+    password: Password
+
+
+class ResetPasswordRequest(RequestBody):
+    ticket: Ticket
+    password: Password
+
+
+class AppCodeRequest(RequestBody):
+    ticket: Ticket
+    code: Code
+
+
+class RecoveryRequest(RequestBody):
+    ticket: Ticket
+    code: str = Field(min_length=24, max_length=40)
+
+
+class SetupRequest(RequestBody):
+    """ticket: during a first sign-in. Without it, a signed-in person adds a way to sign in."""
+    ticket: Ticket | None = None
+
+
+class ConfirmAppRequest(SetupRequest):
+    setup: Ticket
+    code: Code
+
+
+class PasskeyRequest(RequestBody):
+    setup: Ticket
+    credential: dict[str, Any]
+
+    @field_validator("credential")
+    @classmethod
+    def _small(cls, value: dict[str, Any]) -> dict[str, Any]:
+        if len(json.dumps(value)) > 20_000:
+            raise ValueError("too large")
+        return value
+
+
+class NewPasskeyRequest(PasskeyRequest):
+    ticket: Ticket | None = None
+    name: str = Field(default="Passkey", min_length=1, max_length=60)
+
+
+class NewPersonRequest(RequestBody):
+    username: Username
     is_admin: bool = False
 
 
-class ShareRequest(BaseModel):
+class ChangePasswordRequest(RequestBody):
+    current_password: Password
+    new_password: Password
+
+
+class ShareRequest(RequestBody):
     username: str = Field(min_length=1, max_length=64)
-
-
-class ChangePasswordRequest(BaseModel):
-    current_password: str = Field(min_length=1, max_length=256)
-    new_password: str = Field(min_length=10, max_length=72)
 
 
 # ── API Response Models ───────────────────────────────────────────────────
 
 
 class TokenResponse(BaseModel):
-    """JWT token response."""
-    access_token: str
-    token_type: str = "bearer"
-    expires_in: int
+    """What comes next: "done" with an access token, "second_step", or "set_up" when the
+    account has no second step yet."""
+    next: Literal["done", "second_step", "set_up"] = "done"
+    access_token: str = ""
+    expires_in: int = 0
+    ticket: str = ""
+    ways: list[Literal["app", "passkey", "recovery"]] = []
+    recovery_codes: list[str] = []
 
 
 class PresignedURLResponse(BaseModel):
@@ -295,7 +374,7 @@ class PersonaInsightEvent(BaseModel):
     evidence_refs: list[str] = Field(default_factory=list)
 
 
-class ChatRequest(BaseModel):
+class ChatRequest(RequestBody):
     """Request to send a question to the ReportAgent or a materialized persona."""
     job_id: str = Field(max_length=128)
     message: str = Field(min_length=1, max_length=4000)
@@ -330,7 +409,7 @@ class PersonaMaterializeResponse(BaseModel):
     total_person_nodes: int
 
 
-class ScenarioRequest(BaseModel):
+class ScenarioRequest(RequestBody):
     """Inject a hypothesis scenario for evaluation."""
     job_id: str = Field(max_length=128)
     hypothesis: str = Field(min_length=1, max_length=2000)

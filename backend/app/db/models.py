@@ -25,11 +25,13 @@ from datetime import UTC, datetime
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     DateTime,
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     Text,
     UniqueConstraint,
     func,
@@ -73,11 +75,48 @@ class User(Base):
     username: Mapped[str] = mapped_column(Text, nullable=False)
     password_hash: Mapped[str] = mapped_column(Text, nullable=False)
     is_admin: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    email: Mapped[str | None] = mapped_column(Text, nullable=True)  # only once it was proven
+    totp_secret: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)  # encrypted
+    # Time step of the last code that was used. It must grow, so no code works twice.
+    totp_step: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, server_default=text("0"), default=0
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 
-    __table_args__ = (UniqueConstraint("username", name="uq_users_username"),)
+    __table_args__ = (
+        UniqueConstraint("username", name="uq_users_username"),
+        UniqueConstraint("email", name="uq_users_email"),
+    )
+
+
+class Passkey(Base):
+    __tablename__ = "passkeys"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)  # credential id, base64url
+    user_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    public_key: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    sign_count: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (Index("idx_passkeys_user_id", "user_id"),)
+
+
+class RecoveryCode(Base):
+    """Only fingerprints. A used code is deleted."""
+
+    __tablename__ = "recovery_codes"
+
+    user_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    code: Mapped[str] = mapped_column(Text, primary_key=True)
 
 
 class Job(Base):
@@ -140,18 +179,24 @@ class CaseShare(Base):
 
 
 class Activity(Base):
-    """Who did what. Rows are only ever added, and each one seals the row before it."""
+    """Who did what. Rows are only ever added. Each row seals the one before it in its chain."""
 
     __tablename__ = "activity"
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    # BIGINT, except in SQLite, which only numbers INTEGER keys by itself
+    id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True
+    )
     at: Mapped[str] = mapped_column(Text, nullable=False)  # exact text, it is part of the seal
     actor: Mapped[str] = mapped_column(Text, nullable=False)
     action: Mapped[str] = mapped_column(Text, nullable=False)
     target: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
     detail: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
     ip: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    chain: Mapped[int] = mapped_column(Integer, nullable=False)
     seal: Mapped[str] = mapped_column(Text, nullable=False)
+
+    __table_args__ = (Index("idx_activity_chain", "chain", "id"),)
 
 
 class Scenario(Base):

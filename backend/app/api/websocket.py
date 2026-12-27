@@ -25,7 +25,7 @@ from app.api.access import can_open
 from app.core.config import get_settings
 from app.core.logger import get_logger
 from app.core.redis_client import get_redis
-from app.core.security import check_not_revoked, origin_allowed, validate_ws_token
+from app.core.security import origin_allowed, validate_ws_token
 from app.db import repositories
 from app.db.dlq import WriteFailed
 
@@ -48,7 +48,7 @@ async def _authenticate(ws: WebSocket) -> tuple[str, str]:
     """Returns (username, last event id). Raises ValueError when refused."""
     try:
         first = await asyncio.wait_for(ws.receive_json(), AUTH_TIMEOUT_S)
-        user = await check_not_revoked(validate_ws_token(str(first["token"])))
+        user = await validate_ws_token(str(first["token"]))
     except (TimeoutError, KeyError, TypeError, ValueError, HTTPException) as e:
         raise ValueError("not authenticated") from e
     after = str(first.get("after") or "0")

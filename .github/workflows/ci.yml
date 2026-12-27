@@ -21,6 +21,7 @@ jobs:
       - run: pip install -c constraints.txt -e ".[dev]"
       - run: ruff check .
       - run: pytest -q
+      - run: pip install bandit && bandit -q -r app -lll
       # CVE-2026-137940 has no fix yet. It needs Pillow's ImageMath, which is not used here.
       - run: pip-audit --skip-editable --ignore-vuln CVE-2026-137940
 
@@ -44,6 +45,6 @@ jobs:
       - uses: actions/checkout@v4
       - run: for f in scripts/*.sh; do bash -n "$f" || exit 1; done
       - name: Server settings are complete
-        run: scripts/install.sh --address test.example --ai local --prepare && docker compose config --quiet
+        run: scripts/install.sh --address test.example --admin first.person --ai local --prepare && docker compose config --quiet
       - run: cp .env.example .env && docker compose config --quiet
       - run: docker compose build

@@ -1,19 +1,11 @@
 """
-CrimeScope — passwords, access tokens, sessions, origins and rate limits.
-
-A signed-in browser holds two things: a short-lived access token in memory, and an
-httpOnly session cookie that JavaScript cannot read. The cookie only works on
-/auth/refresh, and its session lives in Redis so it can be ended at any time.
+CrimeScope — access tokens, origins and rate limits. See docs/SECURITY.md.
 """
 
 from __future__ import annotations
 
-import asyncio
-import hashlib
-import hmac
 import logging
 import re
-import secrets
 import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -24,92 +16,12 @@ from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from redis.exceptions import RedisError
 
+from app.core import sessions
 from app.core.config import get_settings
-from app.core.redis_client import get_redis
 
 logger = logging.getLogger("crimescope.security")
 
 bearer_scheme = HTTPBearer(auto_error=False)
-
-# ── Password Hashing (bcrypt + legacy sha256 upgrade path) ────────────────
-
-_BCRYPT_PREFIXES = ("$2a$", "$2b$", "$2y$")
-_BCRYPT_COST = 12
-_LEGACY_HEX_LEN = 64  # sha256 hexdigest length
-
-
-def _is_bcrypt_hash(hashed: str) -> bool:
-    return hashed.startswith(_BCRYPT_PREFIXES)
-
-
-def _is_legacy_hash(hashed: str) -> bool:
-    """Old format: `<32-hex-char-salt>$<64-hex-char-sha256-digest>`."""
-    try:
-        salt, digest = hashed.split("$", 1)
-    except ValueError:
-        return False
-    return (
-        len(salt) == 32
-        and len(digest) == _LEGACY_HEX_LEN
-        and re.fullmatch(r"[0-9a-fA-F]+", salt) is not None
-        and re.fullmatch(r"[0-9a-fA-F]+", digest) is not None
-    )
-
-
-def hash_password(password: str) -> str:
-    """Hash with bcrypt (cost 12). Output: standard $2b$ digest."""
-    import bcrypt
-
-    return bcrypt.hashpw(
-        password.encode("utf-8"), bcrypt.gensalt(rounds=_BCRYPT_COST)
-    ).decode("utf-8")
-
-
-def _verify_legacy(plain: str, hashed: str) -> bool:
-    salt, digest = hashed.split("$", 1)
-    computed = hashlib.sha256(f"{salt}{plain}".encode()).hexdigest()
-    return hmac.compare_digest(computed, digest)
-
-
-def verify_password(plain: str, hashed: str) -> bool:
-    """Constant-time verification. Supports bcrypt + legacy sha256 digests."""
-    try:
-        if _is_bcrypt_hash(hashed):
-            import bcrypt
-
-            return bcrypt.checkpw(plain.encode("utf-8"), hashed.encode("utf-8"))
-        if _is_legacy_hash(hashed):
-            return _verify_legacy(plain, hashed)
-        return False
-    except (ValueError, TypeError):
-        return False
-
-
-def needs_rehash(hashed: str) -> bool:
-    """True when a stored hash is weaker than today's bcrypt setting."""
-    if not _is_bcrypt_hash(hashed):
-        return True
-    try:
-        # bcrypt digest encodes its cost at chars 4..6, e.g. "$2b$12$..."
-        cost = int(hashed[4:6])
-    except (ValueError, IndexError):
-        return True
-    return cost < _BCRYPT_COST
-
-
-# Checked when a username does not exist, so both cases take the same time.
-_ABSENT_HASH = "$2b$12$HxVsbYd/cgxkQ9hRYeyapOPHrHVYFTcBjxIi6zJljKQ3lC2CBeNPS"
-
-
-async def hash_password_async(password: str) -> str:
-    """bcrypt is slow on purpose. A thread keeps other requests moving."""
-    return await asyncio.to_thread(hash_password, password)
-
-
-async def check_password_async(plain: str, hashed: str | None) -> bool:
-    ok = await asyncio.to_thread(verify_password, plain, hashed or _ABSENT_HASH)
-    return ok and hashed is not None
-
 
 # ── JWT Token Management ──────────────────────────────────────────────────
 
@@ -163,27 +75,28 @@ async def get_current_user(
             detail="Invalid authentication credentials",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    return await check_not_revoked(decode_token(credentials.credentials))
+    return await _live(decode_token(credentials.credentials))
 
 
-def _revoked_key(username: str) -> str:
-    return f"crimescope:revoked:{username}"
-
-
-async def revoke_tokens(username: str) -> None:
-    """Refuse every access token handed out until now. Raises RedisError."""
-    ttl = get_settings().jwt_expire_minutes * 60 + 60
-    await _redis().set(_revoked_key(username), int(time.time()) + 1, ex=ttl)
-
-
-async def check_not_revoked(user: dict[str, Any]) -> dict[str, Any]:
+async def _live(claims: dict[str, Any]) -> dict[str, Any]:
+    """An access token counts only while its session exists: signing out, a new password or
+    a removed account end it at once."""
     try:
-        since = await _redis().get(_revoked_key(user["sub"]))
-    except (RedisError, OSError):
-        return user  # tokens end after 15 minutes anyway, and most requests need Redis
-    if since and user.get("iat", 0) < int(since):
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Not signed in")
-    return user
+        if await sessions.alive(str(claims.get("sid", ""))):
+            return claims
+    except (RedisError, OSError) as e:
+        raise HTTPException(503, "Sign-in cannot be checked for a moment. Try again shortly") from e
+    raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Not signed in")
+
+
+RECENT_S = 600
+
+
+async def get_recent_user(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    """For changes that could take over an account: signed in within the last ten minutes."""
+    if user.get("dev") or time.time() - user.get("at", 0) <= RECENT_S:
+        return user
+    raise HTTPException(403, {"code": "sign_in_again", "message": "Sign in again to confirm this is you"})
 
 
 async def get_admin_user(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
@@ -202,60 +115,18 @@ async def get_admin_user(user: dict[str, Any] = Depends(get_current_user)) -> di
     )
 
 
-def validate_ws_token(token: str) -> dict[str, Any]:
+async def get_recent_admin(
+    user: dict[str, Any] = Depends(get_admin_user), _: dict[str, Any] = Depends(get_recent_user)
+) -> dict[str, Any]:
+    return user
+
+
+async def validate_ws_token(token: str) -> dict[str, Any]:
     """Validate JWT for WebSocket connections (no Depends available)."""
     settings = get_settings()
     if not settings.auth_enabled:
         return {"sub": "local-user", "username": "dev", "dev": True}
-    return decode_token(token)
-
-
-# ── Sessions ──────────────────────────────────────────────────────────────
-
-SESSION_COOKIE = "crimescope_session"
-
-
-def _session_key(token: str) -> str:
-    # Stored hashed: reading Redis does not reveal usable sessions.
-    return "crimescope:session:" + hashlib.sha256(token.encode()).hexdigest()
-
-
-def _user_sessions_key(username: str) -> str:
-    return f"crimescope:sessions:{username}"
-
-
-class SessionStore:
-    async def create(self, username: str) -> str:
-        token = secrets.token_urlsafe(32)
-        ttl = get_settings().session_days * 86400
-        pipe = _redis().pipeline()
-        pipe.set(_session_key(token), username, ex=ttl)
-        pipe.sadd(_user_sessions_key(username), _session_key(token))
-        pipe.expire(_user_sessions_key(username), ttl)
-        await pipe.execute()
-        return token
-
-    async def username(self, token: str) -> str | None:
-        return await _redis().get(_session_key(token))
-
-    async def end(self, token: str) -> None:
-        username = await _redis().getdel(_session_key(token))
-        if username:
-            await _redis().srem(_user_sessions_key(username), _session_key(token))
-
-    async def end_all(self, username: str) -> None:
-        keys = await _redis().smembers(_user_sessions_key(username))
-        await _redis().delete(_user_sessions_key(username), *keys)
-
-
-sessions = SessionStore()
-
-
-def _redis():
-    client = get_redis().client
-    if client is None:
-        raise RedisError("Redis is not configured")
-    return client
+    return await _live(decode_token(token))
 
 
 # ── Origins ───────────────────────────────────────────────────────────────
@@ -286,7 +157,7 @@ class RateLimiter:
         """Raise 429 above the limit. Without Redis: 503 if fail_closed, else allow."""
         bucket = f"crimescope:rate:{key}:{int(time.time() // window_s)}"
         try:
-            pipe = _redis().pipeline()
+            pipe = sessions.client().pipeline()
             pipe.incr(bucket)
             pipe.expire(bucket, window_s)
             count = (await pipe.execute())[0]

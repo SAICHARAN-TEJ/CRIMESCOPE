@@ -65,60 +65,49 @@ class TestJWT:
             decode_token(token)
 
 
-# ── Password Tests (bcrypt + legacy sha256 upgrade path) ──────────────────
+# ── Passwords: today's Argon2id, and what older versions stored ───────────
 
 
 class TestPassword:
-    def test_bcrypt_hash_and_verify(self):
-        from app.core.security import hash_password, verify_password
+    def test_argon2id_with_owasp_settings(self):
+        from app.core.passwords import hash_password, needs_rehash, verify_password
 
-        hashed = hash_password("secret123")
-        assert hashed != "secret123"
-        assert hashed.startswith(("$2a$", "$2b$", "$2y$"))
-        assert verify_password("secret123", hashed) is True
-        assert verify_password("wrong", hashed) is False
+        hashed = hash_password("a long enough secret")
+        assert hashed.startswith("$argon2id$v=19$m=19456,t=2,p=1$")
+        assert verify_password("a long enough secret", hashed)
+        assert not verify_password("a long enough secreT", hashed)
+        assert not needs_rehash(hashed)
 
-    def test_bcrypt_cost_is_12(self):
-        from app.core.security import _BCRYPT_COST, hash_password
+    def test_long_passwords_are_not_cut(self):
+        from app.core.passwords import hash_password, verify_password
 
-        hashed = hash_password("costcheck")
-        assert int(hashed[4:6]) == _BCRYPT_COST == 12
+        hashed = hash_password("x" * 100 + "a")
+        assert not verify_password("x" * 100 + "b", hashed)
 
-    def test_legacy_sha256_hash_verifies(self):
-        """Pre-4.4 salt$digest hashes must still authenticate (§3)."""
-        from app.core.security import verify_password
+    def test_the_same_letters_typed_differently_match(self):
+        from app.core.passwords import hash_password, verify_password
 
-        salt = secrets.token_hex(16)
-        digest = hashlib.sha256(f"{salt}secret123".encode()).hexdigest()
-        legacy = f"{salt}${digest}"
+        assert verify_password("cafe\u0301 am markt 5", hash_password("caf\u00e9 am markt 5"))
 
-        assert verify_password("secret123", legacy) is True
-        assert verify_password("wrong", legacy) is False
+    def test_older_hashes_still_open_and_are_replaced(self):
+        import bcrypt
 
-    def test_needs_rehash_legacy_true(self):
-        from app.core.security import hash_password, needs_rehash
+        from app.core.passwords import needs_rehash, verify_password
 
         salt = secrets.token_hex(16)
-        digest = hashlib.sha256(f"{salt}secret123".encode()).hexdigest()
-        legacy = f"{salt}${digest}"
-        assert needs_rehash(legacy) is True  # legacy → upgrade
+        legacy = f"{salt}${hashlib.sha256(f'{salt}secret123'.encode()).hexdigest()}"
+        older = bcrypt.hashpw(b"secret123", bcrypt.gensalt(rounds=4)).decode()
+        for hashed in (legacy, older):
+            assert verify_password("secret123", hashed)
+            assert not verify_password("wrong", hashed)
+            assert needs_rehash(hashed)
 
-        modern = hash_password("secret123")  # cost 12
-        assert needs_rehash(modern) is False
+    def test_garbage_and_no_password_open_nothing(self):
+        from app.core.passwords import NO_PASSWORD, needs_rehash, verify_password
 
-    def test_needs_rehash_lower_cost_true(self):
-        import bcrypt as _bcrypt
-
-        from app.core.security import needs_rehash
-
-        low = _bcrypt.hashpw(b"secret123", _bcrypt.gensalt(rounds=4)).decode()
-        assert needs_rehash(low) is True
-
-    def test_garbage_hash_returns_false(self):
-        from app.core.security import needs_rehash, verify_password
-
-        assert verify_password("x", "not-a-hash") is False
-        assert needs_rehash("not-a-hash") is True
+        for stored in ("not-a-hash", NO_PASSWORD, "", "$argon2id$broken"):
+            assert not verify_password("x", stored)
+        assert needs_rehash("not-a-hash")
 
 
 # ── AUTH_ENABLED dev principal ────────────────────────────────────────────
@@ -137,7 +126,7 @@ class TestAuthToggle:
 
             principal = asyncio.run(get_current_user(credentials=None))
             assert principal["sub"] == "local-user"
-            assert validate_ws_token("anything")["sub"] == "local-user"
+            assert asyncio.run(validate_ws_token("anything"))["sub"] == "local-user"
         finally:
             settings.auth_enabled = original
 

@@ -16,9 +16,22 @@
 
 set -euo pipefail
 
-if [ "$#" -gt 0 ]; then
-    # e.g. "celery -A celery_config worker ..." — worker/beat role containers
+if [ "$#" -gt 0 ] && [ "$1" != migrate ]; then
+    # e.g. "celery -A celery_config worker ..." — worker role containers
     exec "$@"
+fi
+
+start_api() {
+    echo "[entrypoint] Starting uvicorn..."
+    # Only the proxy on the private container network may state the visitor's address.
+    exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers "${UVICORN_WORKERS:-2}" \
+        --proxy-headers --forwarded-allow-ips "${TRUSTED_PROXIES:-172.16.0.0/12,192.168.0.0/16,10.0.0.0/8}" \
+        --ws-max-size 8192 --no-server-header --timeout-graceful-shutdown 20
+}
+
+# With a separate "migrate" container the API never sees the owner's password.
+if [ "$#" -eq 0 ] && [ "${MIGRATIONS:-here}" = elsewhere ]; then
+    start_api
 fi
 
 # ── 1. Wait for Postgres (30 x 1s) ────────────────────────────────────
@@ -96,9 +109,9 @@ alembic upgrade head
 # ── 4. Idempotent seed (admin user, indexes) ────────────────────────────
 python -m app.db.init_db
 
-# ── 5. Start API ───────────────────────────────────────────────────────
-echo "[entrypoint] Starting uvicorn..."
-# Only the proxy on the private container network may state the visitor's address.
-exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers "${UVICORN_WORKERS:-2}" \
-    --proxy-headers --forwarded-allow-ips "${TRUSTED_PROXIES:-172.16.0.0/12,192.168.0.0/16,10.0.0.0/8}" \
-    --ws-max-size 8192 --no-server-header --timeout-graceful-shutdown 20
+# ── 5. Limit the app's own account, or start the API ─────────────────────────
+if [ "${1:-}" = migrate ]; then
+    [ -z "${APP_DATABASE_URL:-}" ] || python -m app.db.grant
+    exit 0
+fi
+start_api

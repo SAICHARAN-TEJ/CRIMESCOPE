@@ -12,6 +12,7 @@ from typing import Literal
 from pydantic_settings import BaseSettings
 
 _DEFAULT_JWT_SECRET = "CHANGE-ME-TO-A-SECURE-RANDOM-STRING"
+_DEFAULT_DATA_KEY = "CHANGE-ME-TOO-WITH-ANOTHER-RANDOM-STRING"
 
 
 class Settings(BaseSettings):
@@ -27,6 +28,10 @@ class Settings(BaseSettings):
     product_name: str = "CrimeScope"  # on exported reports
     licence_key: str = ""  # empty: the Community plan, see app.core.licence
 
+    # Rows of one chain are written one after the other. More chains are faster, but the
+    # newest row of each could be deleted without a trace. Raise it only for huge systems.
+    activity_chains: int = 1
+
     # ── Accounts ───────────────────────────────────────────────────────
     admin_username: str = "admin"
     admin_password: str = "crimescope"
@@ -34,9 +39,23 @@ class Settings(BaseSettings):
     jwt_secret: str = _DEFAULT_JWT_SECRET
     jwt_algorithm: Literal["HS256", "HS384", "HS512"] = "HS256"
     jwt_expire_minutes: int = 15
-    session_days: int = 7
+    # Encrypts the secrets of authenticator apps. Losing it means setting those up again.
+    data_key: str = _DEFAULT_DATA_KEY
+    two_step_required: bool = True  # everybody signs in with two factors
+    session_hours: int = 24
+    session_idle_minutes: int = 60
+    # Sign-up only for these e-mail domains, comma-separated. Empty: any.
+    signup_domains: str = ""
     # "none" is needed only when the frontend lives on another site (HTTPS only).
     cookie_samesite: Literal["lax", "strict", "none"] = "lax"
+
+    # ── E-mail: codes to prove an address or reset a password ──────────
+    smtp_host: str = ""  # empty: no sign-up and no reset by e-mail, administrators hand out codes
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_security: Literal["starttls", "tls", "none"] = "starttls"
+    mail_from: str = ""
 
     # ── Limits per person ──────────────────────────────────────────────
     rate_limit_per_minute: int = 120
@@ -115,16 +134,28 @@ def validate_startup_security(settings: Settings) -> list[str]:
             "JWT_SECRET is unset, default or shorter than 32 characters "
             '(python -c "import secrets; print(secrets.token_hex(32))")'
         )
+    if settings.data_key.startswith("CHANGE-ME") or len(settings.data_key) < 32:
+        problems.append("DATA_KEY is unset, default or shorter than 32 characters")
+    elif settings.data_key == settings.jwt_secret:
+        problems.append("DATA_KEY and JWT_SECRET are the same")
     if not settings.auth_enabled:
         problems.append("AUTH_ENABLED is false")
-    if settings.admin_password == "crimescope" or len(settings.admin_password) < 10:
-        problems.append("ADMIN_PASSWORD is the default or shorter than 10 characters")
+    if not settings.two_step_required:
+        problems.append("TWO_STEP_REQUIRED is false")
+    if settings.admin_password == "crimescope" or len(settings.admin_password) < 12:
+        problems.append("ADMIN_PASSWORD is the default or shorter than 12 characters")
+    if settings.smtp_host and settings.smtp_security == "none":
+        problems.append("SMTP_SECURITY is none, so codes travel in readable form")
+    if settings.smtp_host and not settings.mail_from:
+        problems.append("MAIL_FROM is missing")
     if settings.minio_secret_key == "minioadmin":
         problems.append("MINIO_SECRET_KEY is the default")
     if settings.neo4j_password == "crimescope":
         problems.append("NEO4J_PASSWORD is the default")
-    if "://crimescope:crimescope@" in settings.database_url:
-        problems.append("DATABASE_URL uses the default Postgres password")
+    if "://crimescope:crimescope@" in settings.database_url or ":crimescope-app@" in settings.database_url:
+        problems.append("The Postgres password (APP_DB_PASSWORD or DATABASE_URL) is the default")
+    if "://:crimescope@" in settings.redis_url:
+        problems.append("REDIS_PASSWORD is the default")
     if "*" in settings.cors_origins:
         problems.append("CORS_ORIGINS allows every site")
     if problems and settings.is_production:

@@ -60,7 +60,7 @@ def _setup_schema():
     """Create tables once per test session on the SQLite test DB."""
     import asyncio
 
-    from app.core.security import hash_password
+    from app.core.passwords import hash_password
     from app.db.models import Base
     from app.db.repositories.users import create_user
     from app.db.session import engine
@@ -68,7 +68,7 @@ def _setup_schema():
     async def _create():
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
-        await create_user("admin", hash_password("crimescope"), is_admin=True)
+        await create_user("admin", hash_password("test-admin-password"), is_admin=True)
 
     async def _dispose():
         await engine.dispose()
@@ -105,6 +105,15 @@ def redis(monkeypatch):
     monkeypatch.setattr(RedisClient, "disconnect", nothing)
     get_redis()
     return fakeredis.FakeRedis(server=server, decode_responses=True)
+
+
+def now(coroutine):
+    """Runs a coroutine from any test, also from one that is itself async."""
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(1) as pool:
+        return pool.submit(asyncio.run, coroutine).result()
 
 
 @pytest.fixture

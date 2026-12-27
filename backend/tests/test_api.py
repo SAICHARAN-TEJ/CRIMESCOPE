@@ -11,14 +11,17 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from app.api import router
+from app.core import sessions
 from app.core.config import Settings, get_settings, validate_startup_security
-from app.core.security import SESSION_COOKIE, create_access_token, origin_allowed
+from app.core.passwords import hash_password
+from app.core.security import create_access_token, origin_allowed
 from app.db import repositories
 from app.engine import runner
 from app.graph.driver import Neo4jDriver
 from app.main import app
 from app.schemas.events import JobStatus, PipelineResult
 from app.storage.minio_client import MinIOClient
+from tests.conftest import now
 
 PASSWORD = "correct-horse-battery"
 
@@ -39,6 +42,7 @@ def client(monkeypatch, redis, licence):
     monkeypatch.setattr(MinIOClient, "health", lambda self: {"status": "ok"})
     monkeypatch.setattr(MinIOClient, "size", lambda self, key: 42)
     monkeypatch.setattr(get_settings(), "allow_signup", True)
+    monkeypatch.setattr(get_settings(), "two_step_required", False)
     monkeypatch.setattr(router, "_health", (0.0, {}))
     with TestClient(app) as c:
         yield c
@@ -57,11 +61,20 @@ def person() -> str:
     return "u" + uuid.uuid4().hex[:12]
 
 
-def register(client, name=None):
+_HASH = hash_password(PASSWORD)
+
+
+def register(client, name=None, **more):
+    """A person who is signed in. How people really get there is tested in test_accounts.py."""
     name = name or person()
-    r = client.post("/api/v1/auth/register", json={"username": name, "password": PASSWORD})
-    assert r.status_code == 201, r.text
-    return name, {"Authorization": f"Bearer {r.json()['access_token']}"}
+    now(repositories.users.create_user(name, _HASH, **more))
+    return name, sign_in(client, name)
+
+
+def sign_in(client, name, password=PASSWORD):
+    r = client.post("/api/v1/auth/token", json={"username": name, "password": password})
+    assert r.status_code == 200 and r.json()["next"] == "done", r.text
+    return {"Authorization": f"Bearer {r.json()['access_token']}"}
 
 
 def upload(client, headers, size=42):
@@ -85,105 +98,22 @@ async def seed(user, status="completed", **result):
 # ── Accounts ──────────────────────────────────────────────────────────────
 
 
-def test_sign_in_refresh_and_sign_out(client):
-    name, _ = register(client)
-    r = client.post("/api/v1/auth/token", json={"username": name, "password": PASSWORD})
-    cookie = r.headers["set-cookie"].lower()
-    assert "httponly" in cookie and "samesite=lax" in cookie and "path=/api/v1/auth" in cookie
-    assert client.post("/api/v1/auth/refresh").status_code == 200
-    session = client.cookies.get(SESSION_COOKIE)
-    assert client.post("/api/v1/auth/logout").status_code == 204
-    # The old cookie is useless even if someone copied it.
-    client.cookies.set(SESSION_COOKIE, session, path="/api/v1/auth")
-    assert client.post("/api/v1/auth/refresh").status_code == 401
-
-
-def test_session_is_not_readable_from_redis(client, redis):
-    register(client)
-    session = client.cookies.get(SESSION_COOKIE)
-    assert not any(session in key for key in redis.keys("*"))
-
-
-def test_other_sites_cannot_use_the_session(client):
-    register(client)
-    assert client.post("/api/v1/auth/refresh", headers={"Origin": "https://evil.test"}).status_code == 403
-
-
-def test_wrong_name_and_wrong_password_look_the_same(client):
-    name, _ = register(client)
-    a = client.post("/api/v1/auth/token", json={"username": name, "password": "wrong"})
-    b = client.post("/api/v1/auth/token", json={"username": person(), "password": "wrong"})
-    assert (a.status_code, a.json()) == (b.status_code, b.json()) == (401, a.json())
-
-
-def test_password_guessing_is_stopped(client):
-    name, _ = register(client)
-    codes = [client.post("/api/v1/auth/token", json={"username": name, "password": "wrong"}).status_code
-             for _ in range(11)]
-    assert codes == [401] * 10 + [429]
-
-
-def test_sign_up_can_be_off(client, monkeypatch):
-    monkeypatch.setattr(get_settings(), "allow_signup", False)
-    assert client.get("/api/v1/auth/config").json() == {"signup": False}
-    r = client.post("/api/v1/auth/register", json={"username": person(), "password": PASSWORD})
-    assert r.status_code == 403
-
-
-@pytest.mark.parametrize("name", ["../admin", "a/b", "Ann", "ab", "x" * 33, "ann lee", ""])
-def test_unsafe_usernames_are_refused(client, name):
-    r = client.post("/api/v1/auth/register", json={"username": name, "password": PASSWORD})
-    assert r.status_code == 422
-
-
-@pytest.mark.parametrize("password", ["short", "aaaaaaaaaaaaaa", "é" * 40])
-def test_weak_passwords_are_refused(client, password):
-    r = client.post("/api/v1/auth/register", json={"username": person(), "password": password})
-    assert r.status_code == 422
-
-
-def test_taken_username(client):
-    name, _ = register(client)
-    r = client.post("/api/v1/auth/register", json={"username": name, "password": PASSWORD})
-    assert r.status_code == 409
-
-
-def test_changing_the_password_ends_other_sessions(client):
-    name, headers = register(client)
-    other = TestClient(app)
-    other.cookies.set(SESSION_COOKIE, client.cookies.get(SESSION_COOKIE), path="/api/v1/auth")
-    r = client.post("/api/v1/auth/password", headers=headers,
-                    json={"current_password": PASSWORD, "new_password": "another-good-one-9"})
-    assert r.status_code == 200
-    assert client.post("/api/v1/auth/refresh").status_code == 200
-    old = other.cookies.get(SESSION_COOKIE)
-    client.cookies.clear()
-    client.cookies.set(SESSION_COOKIE, old, path="/api/v1/auth")
-    assert client.post("/api/v1/auth/refresh").status_code == 401
-    assert client.post("/api/v1/auth/token", json={"username": name, "password": PASSWORD}).status_code == 401
-
-
-def test_only_administrators_add_people_and_see_failures(client):
-    _, headers = register(client)
-    body = {"username": person(), "password": PASSWORD}
-    admin = {"Authorization": "Bearer " + create_access_token({"sub": "admin", "is_admin": True})}
-    assert client.post("/api/v1/auth/users", headers=headers, json=body).status_code == 403
-    assert client.post("/api/v1/auth/users", headers=admin, json=body).status_code == 201
-    assert client.get("/api/v1/admin/failures", headers=headers).status_code == 403
-    assert client.get("/api/v1/admin/failures", headers=admin).status_code == 200
-
-
 def test_every_route_needs_sign_in(client):
-    open_paths = {"/api/v1/healthz", "/api/v1/auth/token", "/api/v1/auth/refresh", "/api/v1/auth/logout",
-                  "/api/v1/auth/register", "/api/v1/auth/config"}
+    # Everything under /auth is a step of signing in, except changing the password.
+    steps = {"config", "token", "refresh", "logout", "second-step/app", "second-step/recovery",
+             "passkey", "passkey/options", "signup", "signup/verify", "signup/finish", "activate",
+             "password/forgot", "password/verify", "password/reset"}
+    open_paths = {"/api/v1/healthz", *(f"/api/v1/auth/{s}" for s in steps)}
+    # Without a body these ask for a session, with a ticket they belong to a first sign-in.
+    needs_body = {"/api/v1/account/app/confirm", "/api/v1/account/passkeys"}
     checked = 0
     for path, methods in client.get("/openapi.json").json()["paths"].items():
         for method in methods:
-            if path not in open_paths:
+            if path not in open_paths | needs_body:
                 r = client.request(method, path.replace("{job_id}", "x").replace("{scenario_id}", "x"), json={})
                 assert r.status_code == 401, (method, path, r.status_code)
                 checked += 1
-    assert checked >= 12
+    assert checked >= 30
 
 
 def test_tokens_with_no_expiry_or_wrong_algorithm_are_refused(client):
@@ -200,11 +130,21 @@ def test_production_refuses_unsafe_settings():
                       database_url="postgresql+asyncpg://crimescope:crimescope@db/crimescope")
     with pytest.raises(RuntimeError) as e:
         validate_startup_security(unsafe)
-    for word in ("JWT_SECRET", "AUTH_ENABLED", "ADMIN_PASSWORD", "MINIO", "NEO4J", "DATABASE_URL"):
+    for word in ("JWT_SECRET", "DATA_KEY", "AUTH_ENABLED", "ADMIN_PASSWORD", "MINIO", "NEO4J", "DATABASE_URL"):
         assert word in str(e.value)
-    safe = Settings(_env_file=None, environment="production", jwt_secret="s" * 40, admin_password="p" * 12,
+    safe = Settings(_env_file=None, environment="production", jwt_secret="s" * 40, data_key="d" * 40, admin_password="p" * 12,
                     minio_secret_key="m" * 12, neo4j_password="n" * 12, database_url="postgresql+asyncpg://a:b@c/d")
     assert validate_startup_security(safe) == []
+
+
+def test_zero_bytes_are_refused_before_they_reach_the_database(client):
+    _, headers = register(client)
+    zero = "a" + chr(0)
+    for path, body in (("/chat", {"job_id": zero, "message": "hi"}), ("/scenario", {"job_id": "x", "hypothesis": zero}),
+                       ("/auth/token", {"username": zero, "password": "x"}), ("/analysis/x/share", {"username": zero})):
+        assert client.post("/api/v1" + path, headers=headers, json=body).status_code == 422, path
+    assert client.get("/api/v1/analysis/a%00b", headers=headers).status_code == 404
+    assert client.get("/api/v1/analysis?limit=5%00", headers=headers).status_code == 404
 
 
 def test_origins():
@@ -481,7 +421,8 @@ def connect(client, job_id, token, after=None):
 
 
 def token_for(name):
-    return create_access_token({"sub": name})
+    session = now(sessions.start(name, "password", "", ""))
+    return create_access_token({"sub": name, "sid": session.id, "at": session.signed_in_at})
 
 
 async def test_late_viewers_get_everything_and_resume_where_they_left(client, redis):
