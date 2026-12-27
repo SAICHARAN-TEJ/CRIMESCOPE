@@ -48,7 +48,7 @@ class TestJWT:
         assert exc_info.value.detail == "Invalid authentication credentials"
 
     def test_decode_missing_sub_raises(self):
-        from jose import jwt
+        import jwt
 
         from app.core.config import get_settings
         from app.core.security import decode_token
