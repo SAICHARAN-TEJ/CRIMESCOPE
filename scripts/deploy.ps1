@@ -1,8 +1,8 @@
-# CrimeScope v4.4.0 — Production deployment script (Windows PowerShell 5.1+).
+# CrimeScope — deployment script (Windows PowerShell 5.1+).
 #
 #  1. Validates .env exists (never overwrites secrets)
 #  2. Builds images and starts the full stack
-#     (API, worker, beat, frontend, Neo4j, Redis, MinIO, Postgres)
+#     (website, API, pipeline and media workers, Neo4j, Redis, MinIO, Postgres)
 #  3. Waits for the API health endpoint
 #
 # Usage:  powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1
@@ -22,7 +22,7 @@ function Get-EnvOrDefault {
 }
 
 Write-Host ""
-Write-Host "===== CrimeScope v4.4.0 Deployment =====" -ForegroundColor Cyan
+Write-Host "===== CrimeScope deployment =====" -ForegroundColor Cyan
 Set-Location $Root
 
 # ── 1. .env validation ──────────────────────────────────────────────────
@@ -75,8 +75,8 @@ if (-not $ok) {
 }
 
 Write-Host ""
-Write-Host "CrimeScope v4.4.0 deployed." -ForegroundColor Green
-Write-Host "  API:       http://localhost:${api}/docs"
+Write-Host "CrimeScope deployed." -ForegroundColor Green
+Write-Host "  API:       http://localhost:${api}/api/v1/healthz"
 Write-Host "  Frontend:  http://localhost:${frontend}"
 Write-Host "  Neo4j:     http://localhost:7474"
 Write-Host "  MinIO:     http://localhost:9001"

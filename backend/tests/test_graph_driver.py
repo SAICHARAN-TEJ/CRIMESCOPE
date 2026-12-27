@@ -4,18 +4,17 @@ CrimeScope — Neo4j driver hardening tests (L6, §8/§17).
 Covers: label/rel-type allowlists, property sanitization caps (M-31),
 composite (job_id, id) MERGE keys, GraphUnavailable on disconnected
 driver (H-8), schema failure propagation (H-9), bounded reads (M-30),
-get_connected_nodes for §17 persona grounding.
+case deletion.
 """
 
 from __future__ import annotations
 
 import pytest
+from neo4j.exceptions import Neo4jError
 
 from app.graph.driver import (
     ALLOWED_LABELS,
     ALLOWED_REL_TYPES,
-    CONNECTED_NODES_CAP,
-    SUBGRAPH_HOPS_MAX,
     GraphUnavailable,
     Neo4jDriver,
     normalize_label,
@@ -131,7 +130,7 @@ class FakeAsyncSession:
         if cypher == "SHOW CONSTRAINTS":
             return FakeAsyncResult([])
         if mode == "schema_fail" and cypher.startswith("CREATE CONSTRAINT"):
-            raise RuntimeError("constraint blew up")
+            raise self.driver.error
         if self.driver.scripted:
             return FakeAsyncResult(self.driver.scripted.pop(0))
         return FakeAsyncResult()
@@ -145,6 +144,9 @@ class FakeAsyncDriver:
 
     def session(self, **kwargs):
         return FakeAsyncSession(self)
+
+    async def execute_query(self, cypher, **params):
+        return await self.session().run(cypher, **params)
 
 
 def _connected_driver(scripted=None) -> Neo4jDriver:
@@ -167,7 +169,7 @@ async def test_disconnected_driver_raises_graph_unavailable():
     with pytest.raises(GraphUnavailable):
         await drv.get_subgraph("j1")
     with pytest.raises(GraphUnavailable):
-        await drv.get_connected_nodes("p1", "j1")
+        await drv.delete_case("j1")
     # health() NEVER raises — degraded status instead.
     assert (await drv.health())["status"] == "unavailable"
 
@@ -234,49 +236,42 @@ async def test_get_subgraph_bounded_two_pass():
             [{"source": "p1", "target": "l1", "type": "LOCATED_AT", "props": {}}],
         ]
     )
-    out = await drv.get_subgraph("job-1", hops=99)  # clamped, no traversal blowup
+    out = await drv.get_subgraph("job-1")
     assert out["nodes"][0]["id"] == "p1"
     assert out["edges"][0]["type"] == "LOCATED_AT"
     nodes_q = drv.driver.queries[0][0]
     edges_q = drv.driver.queries[1][0]
     assert "LIMIT 500" in nodes_q
     assert "LIMIT 1000" in edges_q
-    assert SUBGRAPH_HOPS_MAX == 3
-
-
-# ── §17: get_connected_nodes ───────────────────────────────────────────────
+    assert "(n:Entity {job_id: $job_id})" in nodes_q  # indexed, never a full scan
 
 
 @pytest.mark.asyncio
-async def test_get_connected_nodes_returns_center_and_neighbours():
-    nb = [
-        {"id": "l1", "type": "Location", "props": {"name": "Warehouse"}, "rel": "LOCATED_AT"},
-        {"id": "v1", "type": "Vehicle", "props": {"name": "Sedan"}, "rel": "OWNED_BY"},
-    ]
-    drv = _connected_driver(
-        scripted=[
-            [
-                {
-                    "center_id": "p1",
-                    "center_type": "Person",
-                    "center_props": {"name": "Ada"},
-                    "neighbours": nb,
-                }
-            ]
-        ]
-    )
-    out = await drv.get_connected_nodes("p1", "job-1")
-    assert out[0] == {"id": "p1", "type": "Person", "props": {"name": "Ada"}, "rel": None}
-    assert out[1]["id"] == "l1" and out[1]["rel"] == "LOCATED_AT"
-    assert len(out) == 3
-    # Cap baked into the Cypher.
-    assert f"[..{CONNECTED_NODES_CAP}]" in drv.driver.queries[0][0]
-    # Job-scoped query.
-    assert drv.driver.queries[0][1] == {"job_id": "job-1", "node_id": "p1"}
+async def test_lost_connection_becomes_graph_unavailable():
+    from neo4j.exceptions import ServiceUnavailable
 
-    # Missing center → empty list.
-    drv2 = _connected_driver(scripted=[[]])
-    assert await drv2.get_connected_nodes("ghost", "job-1") == []
+    drv = _connected_driver()
+
+    class Broken:
+        async def __aenter__(self):
+            raise ServiceUnavailable("bolt://secret")
+
+        async def __aexit__(self, *exc):
+            return False
+
+    drv.driver.session = Broken
+    with pytest.raises(GraphUnavailable) as error:
+        await drv.get_subgraph("job-1")
+    assert "secret" not in str(error.value)
+
+
+@pytest.mark.asyncio
+async def test_delete_case_only_touches_that_case():
+    drv = _connected_driver()
+    await drv.delete_case("job-1")
+    cypher, params = drv.driver.queries[0]
+    assert "(n:Entity {job_id: $job_id}) DETACH DELETE n" in cypher
+    assert params == {"job_id": "job-1"}
 
 
 # ── H-9: schema errors propagate after successful connection ──────────────
@@ -286,8 +281,18 @@ async def test_get_connected_nodes_returns_center_and_neighbours():
 async def test_apply_schema_failure_raises_runtime_error():
     drv = _connected_driver()
     drv.driver.mode = "schema_fail"
+    drv.driver.error = Neo4jError._hydrate_neo4j(code="Neo.ClientError.Statement.SyntaxError", message="x")
     with pytest.raises(RuntimeError):
         await drv._apply_schema()
+
+
+@pytest.mark.asyncio
+async def test_two_processes_may_create_the_schema_at_once():
+    drv = _connected_driver()
+    drv.driver.mode = "schema_fail"
+    drv.driver.error = Neo4jError._hydrate_neo4j(
+        code="Neo.ClientError.Schema.EquivalentSchemaRuleAlreadyExists", message="x")
+    await drv._apply_schema()
 
 
 @pytest.mark.asyncio

@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 6 * * 1" # new vulnerabilities appear without new commits
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: backend } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11", cache: pip, cache-dependency-path: backend/pyproject.toml }
+      - run: pip install -c constraints.txt -e ".[dev]"
+      - run: ruff check .
+      - run: pytest -q
+      # CVE-2026-137940 has no fix yet. It needs Pillow's ImageMath, which is not used here.
+      - run: pip-audit --skip-editable --ignore-vuln CVE-2026-137940
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: frontend } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: frontend/package-lock.json }
+      - run: npm ci
+      - run: npm audit --audit-level=high
+      - run: npm run build:site
+      - run: VITE_SITE=off npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test
+
+  images:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: for f in scripts/*.sh; do bash -n "$f" || exit 1; done
+      - name: Server settings are complete
+        run: scripts/install.sh --address test.example --ai local --prepare && docker compose config --quiet
+      - run: cp .env.example .env && docker compose config --quiet
+      - run: docker compose build

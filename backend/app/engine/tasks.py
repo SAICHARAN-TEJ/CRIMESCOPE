@@ -1,99 +1,64 @@
 """
-CrimeScope — Celery Tasks for CPU-Heavy Processing.
+CrimeScope — background tasks.
 
-Replaces ProcessPoolExecutor with proper distributed task queue.
-Tasks are idempotent, retriable, and publish progress via Redis pub/sub.
-
-Tasks:
-  - process_video: FFmpeg keyframe extraction + Whisper transcription
-  - process_document: PDF/DOCX text extraction with chunking
+  run_analysis / run_scenario  "pipeline" queue: waiting on the AI and databases
+  process_evidence             "media" queue: heavy work on untrusted files
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
-import os
 import re
-import subprocess
 import tempfile
-import time
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
 import redis
 
+from app.core.config import get_settings
+from app.core.logger import get_logger
+from app.core.redis_client import EVENT_STREAM_MAXLEN, EVENT_STREAM_TTL_S, event_stream_key
+from app.engine.extract import UnsupportedEvidence, extract
 from celery_config import app
 
-# ── Redis client for event publishing (sync, used inside Celery workers) ──
+logger = get_logger("crimescope.tasks")
 
 _redis: redis.Redis | None = None
 
 
 def _get_sync_redis() -> redis.Redis:
-    """Get a synchronous Redis client for Celery workers."""
     global _redis
     if _redis is None:
         _redis = redis.Redis.from_url(
-            os.getenv("REDIS_URL", "redis://localhost:6379/0"),
-            decode_responses=True,
+            get_settings().redis_url, decode_responses=True, socket_timeout=5
         )
     return _redis
 
 
 def _publish_event(job_id: str, event: dict[str, Any]) -> None:
-    """Publish an event to Redis pub/sub (sync version for workers)."""
+    """Append one progress event. Progress must never fail the work itself."""
+    key = event_stream_key(job_id)
     try:
         r = _get_sync_redis()
-        r.publish(f"crimescope:{job_id}", json.dumps(event))
-    except Exception:
-        pass  # Non-critical — don't crash the task
-
-
-def _push_to_graph_stream(items: list[dict[str, Any]]) -> None:
-    """Push node/edge dicts to the Redis Stream `graph_writes` for write-behind."""
-    try:
-        r = _get_sync_redis()
-        for item in items:
-            r.xadd("graph_writes", {"data": json.dumps(item)}, maxlen=10000)
-    except Exception:
-        pass
+        r.xadd(key, {"e": json.dumps(event)}, maxlen=EVENT_STREAM_MAXLEN, approximate=True)
+        r.expire(key, EVENT_STREAM_TTL_S)
+    except redis.RedisError as e:
+        logger.warning("Progress event not stored: %s", type(e).__name__)
 
 
 def _with_job_attempt(data: dict[str, Any], attempt: int | None) -> dict[str, Any]:
-    """Attach the §11 job attempt to event metadata when present (L5a).
-
-    Mirrors Supervisor._with_job_attempt — agent events already use
-    "attempt" for the agent-internal retry count, so the job-level fence
-    is published under "job_attempt".
-    """
-    if attempt is not None:
-        return {**data, "job_attempt": attempt}
-    return data
-
-
-# ── Observable decomposition events (docs/OBSERVABLE_CONTRACT.md §3-4) ────
-
-
-def _evidence_id(filename: str | None) -> str:
-    """Stable evidence id for decomposition events (v1: display-name based)."""
-    return f"ev-{_display_name(filename).replace(' ', '_').lower()}"
-
-
-def _publish_stage_event(job_id: str, event_type: str, data: dict[str, Any]) -> None:
-    """Publish a STAGE-family event (ACTIVITY/DECOMP_UPDATE) via pub/sub."""
-    _publish_event(job_id, {"event": event_type, "job_id": job_id, "data": data})
+    return data if attempt is None else {**data, "job_attempt": attempt}
 
 
 def _publish_activity(
     job_id: str, stage: str, text: str, actor: str = "pipeline", level: str = "info"
 ) -> None:
-    """Emit one semantic ACTIVITY line (≤120 chars, schema-bounded)."""
     from app.schemas.events import ActivityData
 
-    _publish_stage_event(
-        job_id, "ACTIVITY",
-        ActivityData(actor=actor, stage=stage, text=text[:120], level=level).model_dump(),
-    )
+    data = ActivityData(actor=actor, stage=stage, text=text[:120], level=level)
+    _publish_event(job_id, {"event": "ACTIVITY", "job_id": job_id, "data": data.model_dump()})
 
 
 def _publish_decomp(
@@ -105,397 +70,132 @@ def _publish_decomp(
     detail: str = "",
     progress: dict[str, Any] | None = None,
 ) -> None:
-    """Emit one per-evidence decomposition step update."""
     from app.schemas.events import DecompUpdateData
 
-    _publish_stage_event(
-        job_id, "DECOMP_UPDATE",
-        DecompUpdateData(
-            evidence_id=evidence_id,
-            filename=filename,
-            step=step,
-            state=state,
-            detail=detail[:255],
-            progress=progress,
-        ).model_dump(),
+    data = DecompUpdateData(
+        evidence_id=evidence_id, filename=filename, step=step, state=state,
+        detail=detail[:255], progress=progress,
     )
+    _publish_event(job_id, {"event": "DECOMP_UPDATE", "job_id": job_id, "data": data.model_dump()})
 
 
-# ── Safe local naming (P0-1) ──────────────────────────────────────────────
+# ── Names ─────────────────────────────────────────────────────────────────
 
-# Extensions a worker may create locally. Derived ONLY from these allowlists —
-# the client-supplied filename never contributes path bytes beyond a matched
-# suffix, so `Path(tmpdir) / <safe name>` can never escape the temp dir.
-_EXTENSION_BY_SUFFIX: dict[str, str] = {
-    ".mp4": ".mp4", ".avi": ".avi", ".mov": ".mov", ".mkv": ".mkv",
-    ".webm": ".webm", ".wmv": ".wmv", ".flv": ".flv",
-    ".pdf": ".pdf", ".docx": ".docx", ".txt": ".txt",
-}
-_EXTENSION_BY_MIME: dict[str, str] = {
-    "video/mp4": ".mp4",
-    "video/x-msvideo": ".avi",
-    "video/quicktime": ".mov",
-    "video/x-matroska": ".mkv",
-    "video/webm": ".webm",
-    "video/x-ms-wmv": ".wmv",
-    "video/x-flv": ".flv",
-    "application/pdf": ".pdf",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
-    "text/plain": ".txt",
-}
-
-# Display names may keep readable characters but never path separators.
-_DISPLAY_SAFE_RE = re.compile(r"[^A-Za-z0-9._ -]")
-
-
-def _derive_extension(filename: str | None, content_type: str | None) -> str:
-    """Pick a worker-known extension from the allowlists (suffix → MIME → .bin)."""
-    # NUL bytes never reach Path(): some platforms reject them at construction.
-    suffix = Path(filename.replace("\x00", "")).suffix.lower() if filename else ""
-    if suffix in _EXTENSION_BY_SUFFIX:
-        return _EXTENSION_BY_SUFFIX[suffix]
-    mime = (content_type or "").split(";")[0].strip().lower()
-    if mime in _EXTENSION_BY_MIME:
-        return _EXTENSION_BY_MIME[mime]
-    return ".bin"
-
-
-def _safe_local_name(filename: str | None, content_type: str | None = "") -> str:
-    """Server-fixed local name for evidence downloaded into a worker temp dir.
-
-    The base name is constant; only the extension varies, and only via the
-    allowlists above. A crafted absolute path, `..` segment, null byte, or
-    unknown extension can therefore never influence the local path (P0-1).
-    """
-    return "evidence" + _derive_extension(filename, content_type)
+_DISPLAY_SAFE_RE = re.compile(r"[^\w. ()-]")
 
 
 def _display_name(filename: str | None) -> str:
-    """Bounded, path-separator-free name for event payloads (display only)."""
-    name = Path((filename or "unknown").replace("\x00", "")).name
-    name = _DISPLAY_SAFE_RE.sub("_", name)
-    name = name.strip() or "unknown"
-    return name[:120]
+    """Bounded file name without path separators, for display only."""
+    name = Path((filename or "unknown").replace("\x00", "").replace("\\", "/")).name
+    return (_DISPLAY_SAFE_RE.sub("_", name).strip() or "unknown")[:120]
 
 
-# ── Video Processing Task ─────────────────────────────────────────────────
+def _evidence_id(filename: str | None) -> str:
+    return f"ev-{_display_name(filename).replace(' ', '_').lower()}"
 
 
-@app.task(
-    bind=True,
-    name="app.engine.tasks.process_video",
-    max_retries=2,
-    default_retry_delay=10,
-    acks_late=True,
-    reject_on_worker_lost=True,
-    time_limit=300,        # Hard kill after 5 min
-    soft_time_limit=240,   # Graceful timeout at 4 min
-)
-def process_video(self, job_id: str, file_meta: dict[str, Any], attempt: int | None = None) -> dict[str, Any]:
-    """
-    Process a video file: extract keyframes + transcribe audio.
-
-    Args:
-        job_id: Pipeline job ID for event correlation.
-        file_meta: {object_key, filename, content_type}
-        attempt: Optional §11 job attempt (L5a) — published in event metadata.
-
-    Returns:
-        {text_chunks: [...], keyframes: [...], processing_time_ms: float}
-    """
-    start = time.time()
-    filename = file_meta.get("filename", "unknown.mp4")
-    object_key = file_meta.get("object_key", "")
-    content_type = file_meta.get("content_type", "")
-    display = _display_name(filename)
-    ev_id = _evidence_id(filename)
-
-    _publish_event(job_id, {
-        "event": "AGENT_START",
-        "job_id": job_id,
-        "agent": "video",
-        "data": _with_job_attempt({"filename": display}, attempt),
-    })
-    _publish_activity(job_id, "extract", f"Video decomposition started — {display}", actor="video")
-
-    text_chunks: list[str] = []
-    keyframes: list[str] = []
-
-    try:
-        # Download from MinIO (sync)
-        from minio import Minio
-
-        minio_client = Minio(
-            os.getenv("MINIO_ENDPOINT", "localhost:9000"),
-            access_key=os.getenv("MINIO_ACCESS_KEY", "crimescope"),
-            secret_key=os.getenv("MINIO_SECRET_KEY", "crimescope-secret"),
-            secure=False,
-        )
-        bucket = os.getenv("MINIO_BUCKET", "crimescope-uploads")
-
-        _publish_decomp(job_id, ev_id, display, "container", "active", "downloading from evidence store")
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            # P0-1: server-fixed name — client bytes never reach the path
-            local_path = Path(tmpdir) / _safe_local_name(filename, content_type)
-            minio_client.fget_object(bucket, object_key, str(local_path))
-
-            _publish_decomp(job_id, ev_id, display, "container", "done", "container verified")
-            _publish_decomp(job_id, ev_id, display, "metadata", "done", "metadata extracted")
-
-            # ── Extract keyframes with FFmpeg ─────────────────────────
-            _publish_decomp(job_id, ev_id, display, "frames", "active", "decoding keyframes")
-
-            keyframe_dir = Path(tmpdir) / "keyframes"
-            keyframe_dir.mkdir()
-
-            subprocess.run(
-                [
-                    "ffmpeg", "-i", str(local_path),
-                    "-vf", "select=eq(pict_type\\,I)",
-                    "-vsync", "vfr",
-                    "-frames:v", "20",
-                    str(keyframe_dir / "frame_%04d.jpg"),
-                ],
-                capture_output=True, timeout=120, check=False,
-            )
-            keyframes = [f.name for f in sorted(keyframe_dir.glob("*.jpg"))]
-
-            # Honest totals only — no fabricated percentage for a single
-            # ffmpeg pass; the real frame count lands in `detail` on done.
-            _publish_decomp(
-                job_id, ev_id, display, "frames", "done",
-                detail=f"{len(keyframes)} keyframes decoded",
-            )
-
-            # ── Extract audio + transcribe ────────────────────────────
-            audio_path = Path(tmpdir) / "audio.wav"
-            subprocess.run(
-                [
-                    "ffmpeg", "-i", str(local_path),
-                    "-vn", "-acodec", "pcm_s16le",
-                    "-ar", "16000", "-ac", "1",
-                    str(audio_path),
-                ],
-                capture_output=True, timeout=120, check=False,
-            )
-
-            if audio_path.exists() and audio_path.stat().st_size > 1000:
-                try:
-                    import whisper
-                    model = whisper.load_model("base")
-                    result = model.transcribe(str(audio_path))
-                    transcript = result.get("text", "")
-                    if transcript.strip():
-                        # Chunk transcript into ~500-word segments
-                        words = transcript.split()
-                        for i in range(0, len(words), 500):
-                            chunk = " ".join(words[i:i + 500])
-                            text_chunks.append(chunk)
-                except ImportError:
-                    text_chunks.append(f"[Whisper unavailable] Video processed: {display}")
-
-        elapsed = (time.time() - start) * 1000
-
-        _publish_activity(
-            job_id, "extract",
-            f"Video decomposition complete — {len(keyframes)} keyframes, {len(text_chunks)} transcript chunks",
-            actor="video", level="success",
-        )
-        _publish_event(job_id, {
-            "event": "AGENT_COMPLETE",
-            "job_id": job_id,
-            "agent": "video",
-            "data": _with_job_attempt({
-                "processing_time_ms": elapsed,
-                "keyframes": len(keyframes),
-                "chunks": len(text_chunks),
-            }, attempt),
-        })
-
-        return {
-            "text_chunks": text_chunks,
-            "keyframes": keyframes,
-            "processing_time_ms": elapsed,
-        }
-
-    except Exception as exc:
-        elapsed = (time.time() - start) * 1000
-        _publish_activity(
-            job_id, "extract",
-            f"Video decomposition failed — {type(exc).__name__}",
-            actor="video", level="error",
-        )
-        _publish_decomp(job_id, ev_id, display, "frames", "failed", str(exc)[:255])
-        _publish_event(job_id, {
-            "event": "AGENT_ERROR",
-            "job_id": job_id,
-            "agent": "video",
-            "data": _with_job_attempt(
-                {"error": str(exc), "processing_time_ms": elapsed}, attempt
-            ),
-        })
-        raise self.retry(exc=exc)
-
-
-# ── Document Processing Task ──────────────────────────────────────────────
+# ── Evidence ──────────────────────────────────────────────────────────────
 
 
 @app.task(
     bind=True,
-    name="app.engine.tasks.process_document",
+    name="app.engine.tasks.process_evidence",
     max_retries=2,
     default_retry_delay=5,
-    acks_late=True,
-    reject_on_worker_lost=True,
-    time_limit=120,
-    soft_time_limit=100,
+    time_limit=3000,
+    soft_time_limit=2880,
 )
-def process_document(self, job_id: str, file_meta: dict[str, Any], attempt: int | None = None) -> dict[str, Any]:
-    """
-    Process a document: extract text and chunk it.
+def process_evidence(
+    self, job_id: str, file_meta: dict[str, Any], attempt: int | None = None
+) -> dict[str, Any]:
+    """Download one file, read it and return its text. A file that cannot be read
+    is an answer ("error"), not a crash."""
+    from app.storage.minio_client import MinIOClient, StorageError
 
-    Supports: PDF, DOCX, TXT.
+    name = _display_name(file_meta.get("filename"))
+    evidence_id = _evidence_id(file_meta.get("filename"))
+    actor = "video" if str(file_meta.get("content_type", "")).startswith("video/") else "document"
 
-    Args:
-        job_id: Pipeline job ID.
-        file_meta: {object_key, filename, content_type}
-        attempt: Optional §11 job attempt (L5a) — published in event metadata.
+    def step(step_id: str, state: str, detail: str = "", progress: dict | None = None) -> None:
+        _publish_decomp(job_id, evidence_id, name, step_id, state, detail, progress)
 
-    Returns:
-        {text_chunks: [...], processing_time_ms: float}
-    """
-    start = time.time()
-    filename = file_meta.get("filename", "unknown")
-    object_key = file_meta.get("object_key", "")
-    content_type = file_meta.get("content_type", "")
-    display = _display_name(filename)
-    ev_id = _evidence_id(filename)
+    def agent(event: str, data: dict[str, Any]) -> None:
+        _publish_event(job_id, {
+            "event": event, "job_id": job_id, "agent": actor,
+            "data": _with_job_attempt(data, attempt),
+        })
 
-    _publish_event(job_id, {
-        "event": "AGENT_START",
-        "job_id": job_id,
-        "agent": "document",
-        "data": _with_job_attempt({"filename": display}, attempt),
-    })
-    _publish_activity(job_id, "extract", f"Document decomposition started — {display}", actor="document")
+    agent("AGENT_START", {"filename": name})
+    try:
+        with tempfile.TemporaryDirectory() as folder:
+            # A fixed name: nothing from the uploaded file name reaches the disk.
+            path = Path(folder) / "evidence"
+            storage = MinIOClient()
+            storage.connect(ensure_bucket=False)
+            storage.download(file_meta["object_key"], path)
+            result = extract(path, name, step)
+    except UnsupportedEvidence as e:
+        step("verify", "failed", str(e))
+        _publish_activity(job_id, "extract", f"{name}: {e}", actor=actor, level="error")
+        agent("AGENT_ERROR", {"error": str(e), "recoverable": False})
+        return {"filename": name, "error": str(e)}
+    except StorageError as e:
+        if self.request.retries < self.max_retries:
+            raise self.retry(exc=e) from e
+        step("verify", "failed", "The file could not be downloaded")
+        agent("AGENT_ERROR", {"error": "The file could not be downloaded", "recoverable": True})
+        return {"filename": name, "error": "The file could not be downloaded"}
+    except Exception as e:
+        # Includes the time limit. Details go to the log, not to the user.
+        logger.exception("Reading evidence failed: %s", type(e).__name__)
+        step("verify", "failed", "The file could not be processed")
+        agent("AGENT_ERROR", {"error": "The file could not be processed", "recoverable": True})
+        return {"filename": name, "error": "The file could not be processed"}
 
-    text_chunks: list[str] = []
+    _publish_activity(job_id, "extract", f"{name} read", actor=actor, level="success")
+    agent("AGENT_COMPLETE", {"chunks": len(result.chunks)})
+    return {
+        "filename": name,
+        "kind": result.kind,
+        "sha256": result.sha256,
+        "chunks": result.chunks,
+        "notes": result.notes,
+        "incomplete": result.incomplete,
+    }
+
+
+# ── Cases ─────────────────────────────────────────────────────────────────
+
+
+async def _with_services(work: Callable[[], Awaitable[None]]) -> None:
+    """Connections belong to one event loop, so each task opens and closes its own."""
+    from app.core.redis_client import get_redis
+    from app.db.session import engine
+    from app.graph.driver import get_neo4j
+
+    await get_redis().connect()
+    await get_neo4j().connect(apply_schema=False)
+    try:
+        await work()
+    finally:
+        await get_redis().disconnect()
+        await get_neo4j().disconnect()
+        await engine.dispose()
+
+
+@app.task(bind=True, name="app.engine.tasks.run_analysis", max_retries=5, time_limit=3600)
+def run_analysis(self, job_id: str, attempt: int) -> None:
+    from app.db.dlq import WriteFailed
+    from app.engine.runner import run_case
 
     try:
-        from minio import Minio
+        asyncio.run(_with_services(lambda: run_case(job_id, attempt)))
+    except WriteFailed as e:
+        raise self.retry(exc=e, countdown=10 * (self.request.retries + 1)) from e
 
-        minio_client = Minio(
-            os.getenv("MINIO_ENDPOINT", "localhost:9000"),
-            access_key=os.getenv("MINIO_ACCESS_KEY", "crimescope"),
-            secret_key=os.getenv("MINIO_SECRET_KEY", "crimescope-secret"),
-            secure=False,
-        )
-        bucket = os.getenv("MINIO_BUCKET", "crimescope-uploads")
 
-        _publish_decomp(job_id, ev_id, display, "verify", "active", "downloading from evidence store")
+@app.task(name="app.engine.tasks.run_scenario", time_limit=600)
+def run_scenario(scenario_id: str) -> None:
+    from app.engine.runner import run_what_if
 
-        with tempfile.TemporaryDirectory() as tmpdir:
-            # P0-1: server-fixed name — client bytes never reach the path
-            local_path = Path(tmpdir) / _safe_local_name(filename, content_type)
-            minio_client.fget_object(bucket, object_key, str(local_path))
-
-            _publish_decomp(job_id, ev_id, display, "verify", "done", "integrity verified")
-            _publish_decomp(job_id, ev_id, display, "text", "active", "extracting text")
-
-            raw_text = ""
-
-            # ── PDF extraction ────────────────────────────────────────
-            if content_type == "application/pdf" or filename.endswith(".pdf"):
-                try:
-                    import fitz  # PyMuPDF
-                    doc = fitz.open(str(local_path))
-                    page_count = max(doc.page_count, 1)
-                    pages = []
-                    # Real per-page counter — emits honest determinate progress.
-                    for i in range(page_count):
-                        page = doc.load_page(i)
-                        pages.append(page.get_text())
-                        n = i + 1
-                        if n % 5 == 0 or n == page_count:  # throttle pub/sub volume
-                            _publish_decomp(
-                                job_id, ev_id, display, "text", "active",
-                                detail=f"page {n} / {page_count}",
-                                progress={"current": n, "total": page_count},
-                            )
-                    raw_text = "\n\n".join(pages)
-                    doc.close()
-                except ImportError:
-                    raw_text = local_path.read_text(errors="ignore")
-                    _publish_decomp(
-                        job_id, ev_id, display, "text", "active",
-                        detail="PyMuPDF unavailable — fallback text read",
-                    )
-
-            # ── DOCX extraction ───────────────────────────────────────
-            elif filename.endswith(".docx"):
-                try:
-                    from docx import Document
-                    doc = Document(str(local_path))
-                    raw_text = "\n".join(p.text for p in doc.paragraphs)
-                except ImportError:
-                    raw_text = local_path.read_text(errors="ignore")
-
-            # ── Plain text ────────────────────────────────────────────
-            else:
-                raw_text = local_path.read_text(errors="ignore")
-
-            # ── Chunk with overlap ────────────────────────────────────
-            if raw_text.strip():
-                chunk_size = 800
-                overlap = 100
-                words = raw_text.split()
-                for i in range(0, len(words), chunk_size - overlap):
-                    chunk = " ".join(words[i:i + chunk_size])
-                    if chunk.strip():
-                        text_chunks.append(chunk)
-
-        _publish_decomp(
-            job_id, ev_id, display, "text", "done",
-            detail=f"{len(text_chunks)} text chunks extracted",
-        )
-
-        elapsed = (time.time() - start) * 1000
-
-        _publish_activity(
-            job_id, "extract",
-            f"Document decomposition complete — {len(text_chunks)} chunks",
-            actor="document", level="success",
-        )
-        _publish_event(job_id, {
-            "event": "AGENT_COMPLETE",
-            "job_id": job_id,
-            "agent": "document",
-            "data": _with_job_attempt({
-                "processing_time_ms": elapsed,
-                "chunks": len(text_chunks),
-            }, attempt),
-        })
-
-        return {
-            "text_chunks": text_chunks,
-            "processing_time_ms": elapsed,
-        }
-
-    except Exception as exc:
-        elapsed = (time.time() - start) * 1000
-        _publish_activity(
-            job_id, "extract",
-            f"Document decomposition failed — {type(exc).__name__}",
-            actor="document", level="error",
-        )
-        _publish_decomp(job_id, ev_id, display, "text", "failed", str(exc)[:255])
-        _publish_event(job_id, {
-            "event": "AGENT_ERROR",
-            "job_id": job_id,
-            "agent": "document",
-            "data": _with_job_attempt(
-                {"error": str(exc), "processing_time_ms": elapsed}, attempt
-            ),
-        })
-        raise self.retry(exc=exc)
+    asyncio.run(_with_services(lambda: run_what_if(scenario_id)))

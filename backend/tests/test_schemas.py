@@ -94,7 +94,7 @@ class TestAPIModels:
     def test_upload_init_request(self):
         from app.schemas.events import UploadInitRequest
 
-        req = UploadInitRequest(filename="evidence.pdf")
+        req = UploadInitRequest(filename="evidence.pdf", file_size=1)
         assert req.content_type == "application/octet-stream"
 
     def test_analysis_start_request(self):
@@ -109,18 +109,15 @@ class TestAPIModels:
         ]
         req = AnalysisStartRequest(files=files, question="Who is the suspect?")
         assert len(req.files) == 1
-        assert req.job_id  # auto-generated
 
     def test_pipeline_result(self):
-        from app.schemas.events import AgentResult, AgentType, JobStatus, PipelineResult
+        from app.schemas.events import JobStatus, PipelineResult
 
         result = PipelineResult(
             job_id="test",
             status=JobStatus.COMPLETED,
-            agents=[
-                AgentResult(agent=AgentType.ENTITY, success=True, entities=[{"id": "1"}]),
-            ],
+            entities=[{"id": "1"}],
             total_entities=1,
         )
         assert result.status == JobStatus.COMPLETED
-        assert len(result.agents) == 1
+        assert result.report is None

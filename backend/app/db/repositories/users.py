@@ -13,11 +13,11 @@ from __future__ import annotations
 import logging
 import uuid
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 
 from app.db.dlq import WriteFailed
-from app.db.models import User
+from app.db.models import CaseShare, Job, User
 from app.db.session import SessionLocal
 
 logger = logging.getLogger("crimescope.db.users")
@@ -78,3 +78,41 @@ async def update_password_hash(user_id: str, password_hash: str) -> bool:
             await session.rollback()
             logger.warning(f"Password update failed for user {user_id}: {e}")
             raise WriteFailed(f"password update failed: {user_id}") from e
+
+
+async def everyone() -> list[dict]:
+    try:
+        async with SessionLocal() as session:
+            rows = await session.execute(
+                select(User.username, User.is_admin, func.count(Job.id).label("cases"))
+                .outerjoin(Job, Job.user_id == User.username)
+                .group_by(User.username, User.is_admin)
+                .order_by(User.username)
+            )
+            return [{"username": r.username, "is_admin": r.is_admin, "cases": r.cases} for r in rows]
+    except Exception as e:
+        raise WriteFailed("people read failed") from e
+
+
+async def count() -> int:
+    try:
+        async with SessionLocal() as session:
+            return await session.scalar(select(func.count()).select_from(User)) or 0
+    except Exception as e:
+        raise WriteFailed("people count failed") from e
+
+
+async def remove(username: str, heir: str) -> bool:
+    """Delete an account. Its cases go to heir: evidence must not vanish with a person."""
+    async with SessionLocal() as session:
+        try:
+            gone = await session.execute(delete(User).where(User.username == username))
+            if gone.rowcount == 0:
+                return False
+            await session.execute(delete(CaseShare).where(CaseShare.username == username))
+            await session.execute(update(Job).where(Job.user_id == username).values(user_id=heir))
+            await session.commit()
+            return True
+        except Exception as e:
+            await session.rollback()
+            raise WriteFailed("account removal failed") from e

@@ -1,0 +1,14 @@
+# CrimeScope's local AI model: Qwen3.5-9B from Hugging Face (Apache-2.0). Reads text and photos.
+#   ollama create crimescope -f models/Modelfile
+# Needs a graphics card with 8 GB. Scores: scripts/evaluate_models.py
+FROM hf.co/unsloth/Qwen3.5-9B-GGUF:Q4_K_M
+
+# Room for LLM_MAX_INPUT_CHARS=24000 of evidence, the case notes and the answer.
+PARAMETER num_ctx 16384
+# Ollama is cautious and leaves layers on the processor, which halves the speed.
+# Remove this line on a card with less than 8 GB.
+PARAMETER num_gpu 99
+# Same evidence, same answer, as far as possible.
+PARAMETER temperature 0.2
+# Stops an answer that never ends.
+PARAMETER num_predict 5000

@@ -1,129 +1,34 @@
-# Observable Investigation — Event Contract v1 (phases 2–3, 8–10)
+# Live progress of a case
 
-Shared interface between the backend pipeline and the frontend workspace.
-Both lanes implement against THIS document. Drift = bug.
+The backend and the website both follow this document.
 
-## 1. Stage model
+## Transport
 
-Stages (exact ids, exact labels):
+Every event is stored in the Redis stream `crimescope:events:{case id}` (at most 3000 events, kept for 6 hours).
 
-| id            | label          |
-|---------------|----------------|
-| `ingest`      | Ingest         |
-| `triage`      | Triage         |
-| `extract`     | Extract        |
-| `understand`  | Understand     |
-| `connect`     | Connect        |
-| `challenge`   | Challenge      |
-| `verify`      | Verify         |
-| `report`      | Report         |
+1. The browser opens `/ws/analysis/{case id}` and sends `{"type": "auth", "token": "...", "after": "0"}`. The token never goes in the address.
+2. The server sends `CONNECTED`, then `{"event": "BATCH_UPDATE", "id": "...", "data": {"events": [...]}}`: first everything after `after`, then new events as they happen.
+3. After a dropped connection the browser sends the last `id` it received as `after`.
+4. After `PIPELINE_COMPLETE` the server closes with 1000 and the browser loads the result from `GET /api/v1/analysis/{case id}`.
 
-Stage states: `QUEUED` `ACTIVE` `WAITING` `BLOCKED` `COMPLETED` `FAILED` `CANCELLED` `SKIPPED`
+Close codes: `4401` sign in again, `4404` no such case, `4029` too many windows, `1008` site not allowed, `1011` or `1013` try again.
 
-## 2. New event types (added to EventType enum, backend + frontend)
+## Events
 
-- `STAGE_UPDATE`   — stage lifecycle transition
-- `ACTIVITY`       — semantic human-readable activity line (the live stream)
-- `DECOMP_UPDATE`  — per-evidence decomposition checklist update
-- `AGENT_WAITING`  — explicit upstream dependency telemetry
+| Event | Data |
+|---|---|
+| `STAGE_UPDATE` | `stage`, `state`, `label`, `detail`, `agents`, `item_count`, `started_at`, `completed_at` |
+| `DECOMP_UPDATE` | `evidence_id`, `filename`, `step`, `state` (`active`, `done`, `failed`), `detail`, `progress` (`current`, `total`) |
+| `ACTIVITY` | `actor`, `stage`, `text` (at most 120 characters), `level` |
+| `AGENT_START`, `AGENT_COMPLETE`, `AGENT_ERROR` | details of one agent |
+| `GRAPH_NODE_ADD`, `GRAPH_EDGE_ADD` | an entity or link that was saved |
+| `PIPELINE_COMPLETE` | `status`: `completed`, `partial` or `failed` |
 
-All flow through the existing Redis pub/sub → WS BATCH_UPDATE path.
-No sequence IDs in v1 (WS already delivers ordered batches; snapshot-on-reconnect
-is existing GET /analysis/{job_id} + graph endpoints — unchanged).
+Stages in order: `ingest`, `triage`, `extract`, `understand`, `connect`, `challenge`, `verify`, `report`.
+Stage states: `ACTIVE`, `COMPLETED`, `FAILED`, `SKIPPED`.
 
-## 3. Payload shapes (WSEvent.data)
+File steps: `verify` (fingerprint), then `text` for documents, `metadata` and `describe` for photos, `metadata`, `frames` and `speech` for video.
 
-### STAGE_UPDATE
-```json
-{
-  "stage": "extract",
-  "state": "ACTIVE",
-  "label": "Extract",
-  "detail": "2 extraction workers running",
-  "agents": ["video", "document"],
-  "item_count": 3,
-  "started_at": "iso",
-  "completed_at": "iso"
-}
-```
+## Rule
 
-### ACTIVITY
-```json
-{
-  "actor": "video",
-  "stage": "extract",
-  "text": "Decoded scene 143",
-  "level": "info",
-  "metrics": { "k": "v" }
-}
-```
-
-### DECOMP_UPDATE
-```json
-{
-  "evidence_id": "evidence-02",
-  "filename": "witness_report.pdf",
-  "step": "text",
-  "state": "done",
-  "detail": "page 11 / 18",
-  "progress": { "current": 11, "total": 18 }
-}
-```
-
-### AGENT_WAITING
-```json
-{
-  "agent": "entity",
-  "reason": "waiting for extraction workers to return evidence chunks",
-  "upstream": [{ "agent": "video", "status": "running" }],
-  "expected_next": "Entity resolution"
-}
-```
-
-Per-evidence decomposition step ids (frontend renders these exact ids):
-video:  `container` `metadata` `frames` `scenes` `objects` `align`
-pdf:    `verify` `text` `entities` `events` `timestamps` `contradictions`
-image:  `verify` `thumbnail` `ocr` `entities` `exif`
-generic: `verify` `text`
-
-Frontend maps unknown step ids to a generic fallback row.
-
-## 4. Where backend emits
-
-- STAGE_UPDATE: supervisor phase boundaries + Celery task progress milestones
-- DECOMP_UPDATE: process_video / process_document worker loops (real counts:
-  pages processed, frames extracted — derived from actual loop counters, never
-  fabricated)
-- ACTIVITY: existing AGENT_* events ALSO get an ACTIVITY twin (store dedupes;
-  ACTIVITY is additive — never replaces AGENT_* vocabulary)
-- AGENT_WAITING: supervisor emits this before a real dependency await; the
-  frontend renders the reason and upstream statuses directly.
-
-## 5. Frontend acceptance (workspace)
-
-- Pipeline rail: 8 stages with state, elapsed, item counts; WAITING shows the
-  semantic reason (from `detail`), never a bare spinner
-- Evidence cards: decomposition checklists from DECOMP_UPDATE; progressive
-  reveal of discoveries (entities/events counters from existing events)
-- Activity stream: ACTIVITY events, semantic lines, bounded (200 entries)
-- Agent ops cards: from existing AGENT_* + STAGE_UPDATE agents list
-- Apple-quiet aesthetic: system fonts, neutral surfaces, semantic color only,
-  no decorative animation, prefers-reduced-motion honored
-- Existing views (graph, personas, chat, scenario) keep working unchanged
-
-## 6. Demo (offline)
-
-DemoController drives the SAME store via the same event shapes — STAGE_UPDATE /
-ACTIVITY / DECOMP_UPDATE fixtures so /demo exercises the observable workspace
-without external calls. Fixture data clearly marked in source.
-
-## 7. Non-goals v1 (recorded, not lost)
-
-- DB-backed provenance tables (evidence/derivative/chunk/observation) — needs
-  alembic migration + repository layer; deferred (documented limitation)
-- Sequence-ID event log with gap detection — WS batches are ordered per
-  connection; deferred
-- Supabase migration — NOT justified (working Postgres+MinIO+JWT stack);
-  recorded as deliberate no-op
-- Falsifier/Judge/Verifier agents — Phase 5, separate follow-up; scenario
-  evaluation already partially covers this
+Report only work that happened. Counts come from real loops, a skipped stage says why, and a failed one says `FAILED`.

@@ -1,27 +1,47 @@
-import { createRouter, createWebHistory } from 'vue-router'
+import { createMemoryHistory, createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
+import { BRAND } from '@/brand'
+import { DEMO_ID } from '@/demo/id'
+import { pageAt, SITE_URL } from '@/site/pages'
 
-// Route-level lazy loading (bundle-split plan): each view becomes its own
-// chunk, so demo fixtures never ship in the entry bundle and /app visitors
-// never download the home page's CSS.
-const router = createRouter({
-  history: createWebHistory(import.meta.env.BASE_URL),
-  routes: [
-    {
+const site: RouteRecordRaw[] = import.meta.env.VITE_SITE === 'off'
+  ? [{ path: '/', redirect: '/app' }]
+  : [{
       path: '/',
-      name: 'home',
-      component: () => import('@/home/HomeView.vue')
-    },
-    {
-      path: '/app',
-      name: 'app',
-      component: () => import('@/views/MainView.vue')
-    },
-    {
-      path: '/demo',
-      name: 'demo',
-      component: () => import('@/demo/DemoView.vue')
-    }
-  ]
-})
+      component: () => import('@/site/SiteLayout.vue'),
+      children: [
+        { path: '', component: () => import('@/views/HomeView.vue') },
+        { path: 'pricing', component: () => import('@/site/PricingView.vue') },
+        { path: 'security', component: () => import('@/site/SecurityView.vue') },
+        { path: 'law-firms', component: () => import('@/site/LawFirmsView.vue') },
+        { path: 'investigators', component: () => import('@/site/InvestigatorsView.vue') },
+        { path: 'insurance', component: () => import('@/site/InsuranceView.vue') },
+        { path: 'install', component: () => import('@/site/InstallView.vue') },
+        { path: 'privacy', component: () => import('@/site/PrivacyView.vue') },
+        { path: ':rest(.*)*', component: () => import('@/site/NotFoundView.vue') },
+      ],
+    }]
 
-export default router
+export function makeRouter() {
+  const router = createRouter({
+    history: import.meta.env.SSR ? createMemoryHistory() : createWebHistory(),
+    scrollBehavior: (to, _from, saved) => saved ?? (to.hash ? { el: to.hash } : { top: 0 }),
+    routes: [
+      { path: '/app/:id?', component: () => import('@/views/AppView.vue'), meta: { title: 'Cases' } },
+      { path: '/team', name: 'team', component: () => import('@/views/AppView.vue'), meta: { title: 'People and plan' } },
+      { path: '/demo', redirect: `/demo/${DEMO_ID}` },
+      { path: '/demo/:id', component: () => import('@/views/DemoView.vue'), meta: { title: 'Demo case' } },
+      ...site,
+      ...(site.length && site[0].redirect ? [{ path: '/:rest(.*)*', redirect: '/app' }] : []),
+    ],
+  })
+  // The first page has its head from the prerender step. This is for moving between pages.
+  router.afterEach((to) => {
+    if (import.meta.env.SSR) return
+    const page = pageAt(to.path)
+    document.title = page?.title ?? (to.meta.title ? `${to.meta.title} | ${BRAND}` : BRAND)
+    if (!page) return
+    document.querySelector('meta[name="description"]')?.setAttribute('content', page.description)
+    document.querySelector('link[rel="canonical"]')?.setAttribute('href', SITE_URL + page.path)
+  })
+  return router
+}

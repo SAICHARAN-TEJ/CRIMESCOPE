@@ -204,11 +204,6 @@ def start_dlq_worker(interval_seconds: float = 5.0) -> asyncio.Task | None:
     return _WORKER_TASK
 
 
-def dlq_worker_task() -> asyncio.Task | None:
-    """Back-compat starter used by main.py's lifespan. Idempotent."""
-    return start_dlq_worker()
-
-
 async def stop_dlq_worker() -> None:
     """Cancel + await the worker (lifespan shutdown, H-26)."""
     global _WORKER_TASK

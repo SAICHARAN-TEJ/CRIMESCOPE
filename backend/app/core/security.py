@@ -1,30 +1,31 @@
 """
-CrimeScope — JWT Authentication & Redis Rate Limiter.
+CrimeScope — passwords, access tokens, sessions, origins and rate limits.
 
-Security layer:
-  1. JWT validation for REST + WebSocket (generic client-facing errors)
-  2. Sliding window rate limiter backed by Redis (fail-closed for auth)
-  3. Password hashing — bcrypt (cost 12) with legacy sha256 verification
-     and a rehash-upgrade indicator
-  4. Prompt injection sanitizer
-  5. AUTH_ENABLED toggle — disabled returns an explicit dev principal
+A signed-in browser holds two things: a short-lived access token in memory, and an
+httpOnly session cookie that JavaScript cannot read. The cookie only works on
+/auth/refresh, and its session lives in Redis so it can be ended at any time.
 """
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import logging
 import re
+import secrets
 import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import urlsplit
 
+import jwt
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from jose import JWTError, jwt
+from redis.exceptions import RedisError
 
 from app.core.config import get_settings
+from app.core.redis_client import get_redis
 
 logger = logging.getLogger("crimescope.security")
 
@@ -84,13 +85,8 @@ def verify_password(plain: str, hashed: str) -> bool:
         return False
 
 
-def needs_rehash(plain: str, hashed: str) -> bool:
-    """True when the stored hash verifies but is not current bcrypt (cost 12).
-
-    Login flows should rehash + persist when this returns True.
-    """
-    if not verify_password(plain, hashed):
-        return False
+def needs_rehash(hashed: str) -> bool:
+    """True when a stored hash is weaker than today's bcrypt setting."""
     if not _is_bcrypt_hash(hashed):
         return True
     try:
@@ -99,6 +95,20 @@ def needs_rehash(plain: str, hashed: str) -> bool:
     except (ValueError, IndexError):
         return True
     return cost < _BCRYPT_COST
+
+
+# Checked when a username does not exist, so both cases take the same time.
+_ABSENT_HASH = "$2b$12$HxVsbYd/cgxkQ9hRYeyapOPHrHVYFTcBjxIi6zJljKQ3lC2CBeNPS"
+
+
+async def hash_password_async(password: str) -> str:
+    """bcrypt is slow on purpose. A thread keeps other requests moving."""
+    return await asyncio.to_thread(hash_password, password)
+
+
+async def check_password_async(plain: str, hashed: str | None) -> bool:
+    ok = await asyncio.to_thread(verify_password, plain, hashed or _ABSENT_HASH)
+    return ok and hashed is not None
 
 
 # ── JWT Token Management ──────────────────────────────────────────────────
@@ -120,21 +130,19 @@ def decode_token(token: str) -> dict[str, Any]:
     """
     settings = get_settings()
     try:
-        payload = jwt.decode(token, settings.jwt_secret, algorithms=[settings.jwt_algorithm])
-        if payload.get("sub") is None:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid authentication credentials",
-                headers={"WWW-Authenticate": "Bearer"},
-            )
-        return payload
-    except JWTError as e:
-        logger.warning(f"JWT validation failed: {type(e).__name__}: {e}")
+        return jwt.decode(
+            token,
+            settings.jwt_secret,
+            algorithms=[settings.jwt_algorithm],
+            options={"require": ["exp", "sub"]},
+        )
+    except jwt.PyJWTError as e:
+        logger.info("Access token refused: %s", type(e).__name__)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid authentication credentials",
             headers={"WWW-Authenticate": "Bearer"},
-        )
+        ) from e
 
 
 async def get_current_user(
@@ -155,7 +163,27 @@ async def get_current_user(
             detail="Invalid authentication credentials",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    return decode_token(credentials.credentials)
+    return await check_not_revoked(decode_token(credentials.credentials))
+
+
+def _revoked_key(username: str) -> str:
+    return f"crimescope:revoked:{username}"
+
+
+async def revoke_tokens(username: str) -> None:
+    """Refuse every access token handed out until now. Raises RedisError."""
+    ttl = get_settings().jwt_expire_minutes * 60 + 60
+    await _redis().set(_revoked_key(username), int(time.time()) + 1, ex=ttl)
+
+
+async def check_not_revoked(user: dict[str, Any]) -> dict[str, Any]:
+    try:
+        since = await _redis().get(_revoked_key(user["sub"]))
+    except (RedisError, OSError):
+        return user  # tokens end after 15 minutes anyway, and most requests need Redis
+    if since and user.get("iat", 0) < int(since):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Not signed in")
+    return user
 
 
 async def get_admin_user(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
@@ -182,74 +210,112 @@ def validate_ws_token(token: str) -> dict[str, Any]:
     return decode_token(token)
 
 
-# ── Rate Limiter ──────────────────────────────────────────────────────────
+# ── Sessions ──────────────────────────────────────────────────────────────
+
+SESSION_COOKIE = "crimescope_session"
+
+
+def _session_key(token: str) -> str:
+    # Stored hashed: reading Redis does not reveal usable sessions.
+    return "crimescope:session:" + hashlib.sha256(token.encode()).hexdigest()
+
+
+def _user_sessions_key(username: str) -> str:
+    return f"crimescope:sessions:{username}"
+
+
+class SessionStore:
+    async def create(self, username: str) -> str:
+        token = secrets.token_urlsafe(32)
+        ttl = get_settings().session_days * 86400
+        pipe = _redis().pipeline()
+        pipe.set(_session_key(token), username, ex=ttl)
+        pipe.sadd(_user_sessions_key(username), _session_key(token))
+        pipe.expire(_user_sessions_key(username), ttl)
+        await pipe.execute()
+        return token
+
+    async def username(self, token: str) -> str | None:
+        return await _redis().get(_session_key(token))
+
+    async def end(self, token: str) -> None:
+        username = await _redis().getdel(_session_key(token))
+        if username:
+            await _redis().srem(_user_sessions_key(username), _session_key(token))
+
+    async def end_all(self, username: str) -> None:
+        keys = await _redis().smembers(_user_sessions_key(username))
+        await _redis().delete(_user_sessions_key(username), *keys)
+
+
+sessions = SessionStore()
+
+
+def _redis():
+    client = get_redis().client
+    if client is None:
+        raise RedisError("Redis is not configured")
+    return client
+
+
+# ── Origins ───────────────────────────────────────────────────────────────
+
+
+def origin_allowed(origin: str | None, host: str | None) -> bool:
+    """Same site, or listed in CORS_ORIGINS. Requests outside a browser send no origin."""
+    if not origin:
+        return True
+    if origin.rstrip("/") in get_settings().cors_origin_list:
+        return True
+    return bool(host) and urlsplit(origin).hostname == urlsplit(f"//{host}").hostname
+
+
+async def require_known_origin(request: Request) -> None:
+    """Stops other sites from using the session cookie."""
+    if not origin_allowed(request.headers.get("origin"), request.headers.get("host")):
+        raise HTTPException(status_code=403, detail="This site is not allowed to sign in here")
+
+
+# ── Rate limits ───────────────────────────────────────────────────────────
 
 
 class RateLimiter:
-    """Redis-backed sliding window rate limiter.
+    """Counts requests per time window in Redis, shared by all API processes."""
 
-    Redis-outage policy (§4): fail CLOSED (503) for authentication endpoints,
-    fail OPEN (allow + warn) everywhere else.
-    """
-
-    def __init__(self) -> None:
-        self._settings = get_settings()
-
-    async def check(self, request: Request, *, fail_closed: bool = False) -> None:
-        """Raise 429 if the client exceeds rate limits.
-
-        Raises 503 when Redis is down and fail_closed=True (auth endpoints).
-        """
-        from app.core.redis_client import get_redis
-
-        redis = get_redis()
-        if redis is None or not redis.connected or not redis.client:
-            if fail_closed:
-                raise HTTPException(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail="Rate limiter unavailable — authentication temporarily disabled",
-                )
-            return  # Fail open if Redis unavailable
-
-        client_ip = request.client.host if request.client else "unknown"
-        key = f"ratelimit:{client_ip}"
-        now = time.time()
-        window = self._settings.rate_limit_window_seconds
-        limit = self._settings.rate_limit_per_minute
-
+    async def hit(self, key: str, limit: int, window_s: int, *, fail_closed: bool = False) -> None:
+        """Raise 429 above the limit. Without Redis: 503 if fail_closed, else allow."""
+        bucket = f"crimescope:rate:{key}:{int(time.time() // window_s)}"
         try:
-            pipe = redis.client.pipeline()
-            pipe.zremrangebyscore(key, 0, now - window)
-            pipe.zadd(key, {str(now): now})
-            pipe.zcard(key)
-            pipe.expire(key, window)
-            results = await pipe.execute()
-        except Exception as e:
-            logger.warning(f"Rate limiter Redis error: {type(e).__name__}: {e}")
+            pipe = _redis().pipeline()
+            pipe.incr(bucket)
+            pipe.expire(bucket, window_s)
+            count = (await pipe.execute())[0]
+        except (RedisError, OSError) as e:
+            logger.warning("Rate limiter unavailable: %s", type(e).__name__)
             if fail_closed:
                 raise HTTPException(
                     status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail="Rate limiter unavailable — authentication temporarily disabled",
-                )
-            return  # Fail open on transient Redis errors
-
-        count = results[2]
-
+                    detail="Sign-in is unavailable for a moment. Try again shortly",
+                ) from e
+            return
         if count > limit:
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail=f"Rate limit exceeded: {limit} requests per {window}s",
+                detail="Too many requests. Wait a moment and try again",
+                headers={"Retry-After": str(window_s)},
             )
-
-    async def check_auth(self, request: Request) -> None:
-        """Fail-closed variant for /auth/token."""
-        await self.check(request, fail_closed=True)
 
 
 rate_limiter = RateLimiter()
 
 
+def client_ip(request: Request) -> str:
+    """Behind the bundled proxy, uvicorn fills this from the trusted forwarded header."""
+    return request.client.host if request.client else "unknown"
+
+
 # ── Prompt Injection Sanitizer ────────────────────────────────────────────
+# For questions people type. Evidence is never edited (see app.engine.text.fence).
 
 _INJECTION_PATTERNS = [
     r"ignore\s+(previous|above|all)\s+instructions",

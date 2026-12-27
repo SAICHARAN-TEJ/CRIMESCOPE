@@ -1,0 +1,40 @@
+# For a real server: HTTPS on 443, and nothing else can be reached from the network.
+# scripts/install.sh turns it on through COMPOSE_FILE in .env.
+
+services:
+  edge:
+    image: caddy:2-alpine
+    ports: ["80:80", "443:443"]
+    environment:
+      SITE_ADDRESS: "${SITE_ADDRESS:?}"
+      TLS: "${TLS:-internal}"
+      MINIO_BUCKET: "${MINIO_BUCKET:-crimescope-evidence}"
+    volumes:
+      - ./server/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./certs:/certs:ro
+      - caddy_data:/data
+    networks: [default, outside]
+    depends_on:
+      frontend: { condition: service_started }
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+
+  frontend:
+    ports: !reset []
+    environment:
+      STORAGE_ORIGIN: "https://${SITE_ADDRESS:?}"
+      # Only the edge can reach this container, so its word about the visitor counts.
+      REAL_IP_FROM: 0.0.0.0/0
+  api: { ports: !reset [] }
+  neo4j: { ports: !reset [] }
+  redis: { ports: !reset [] }
+  postgres: { ports: !reset [] }
+  minio: { ports: !reset [] }
+
+networks:
+  outside:
+
+volumes:
+  caddy_data:

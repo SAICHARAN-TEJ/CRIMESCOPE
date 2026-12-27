@@ -11,10 +11,7 @@ v4.4 hardening (master plan §8, §17):
   - Composite uniqueness constraints + job_id indexes applied on connect;
     legacy single-property uniqueness constraints (name/id) are dropped
     because they would block the same entity name in two different jobs.
-  - Bounded subgraph reads: hop clamp (1..3), node/edge caps, wall-clock
-    query timeout (M-30).
-  - get_connected_nodes() for persona grounding (§17): a node plus its
-    directly connected neighbours, job-scoped.
+  - Bounded subgraph reads: node and edge caps (M-30).
   - GraphUnavailable raised on write/read paths when the driver is down —
     no silent no-op success (H-8). An EMPTY graph is NOT unavailability.
   - Lifecycle under asyncio.Lock; stale pools closed; single init per
@@ -30,9 +27,12 @@ All writes use MERGE to guarantee idempotency:
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
-from neo4j import AsyncDriver, AsyncGraphDatabase
+from neo4j import AsyncDriver, AsyncGraphDatabase, AsyncSession
+from neo4j.exceptions import ClientError, Neo4jError, ServiceUnavailable, SessionExpired
 
 from app.core.config import get_settings
 from app.core.logger import get_logger
@@ -69,9 +69,15 @@ ALLOWED_REL_TYPES: frozenset[str] = frozenset(
         "OWNED_BY",
         "OCCURRED_AT",
         "RELATED_TO",
+        "WITNESSED",
+        "OWNS",
+        "USED_IN",
         "OTHER",
     }
 )
+
+# Every node also carries this label, so one index finds all nodes of a case.
+CASE_LABEL = "Entity"
 
 _LABEL_MAX_LEN = 50
 _PROP_MAX_COUNT = 32          # M-31: max properties per node
@@ -81,9 +87,6 @@ _PROP_LIST_MAX_LEN = 50        # max items in a primitive list
 # Read bounds (M-30)
 SUBGRAPH_NODE_CAP = 500
 SUBGRAPH_EDGE_CAP = 1000
-SUBGRAPH_HOPS_MAX = 3
-SUBGRAPH_TIMEOUT_S = 15
-CONNECTED_NODES_CAP = 50
 
 
 def normalize_label(raw: str) -> str:
@@ -140,16 +143,19 @@ def sanitize_properties(props: dict[str, Any]) -> dict[str, Any]:
 
 
 def _schema_statements() -> list[str]:
-    stmts: list[str] = []
+    stmts: list[str] = [
+        f"CREATE INDEX idx_entity_job IF NOT EXISTS FOR (n:{CASE_LABEL}) ON (n.job_id)"
+    ]
     for label in sorted(ALLOWED_LABELS):
         lname = label.lower()
         stmts.append(
             f"CREATE CONSTRAINT cs_{lname}_job_id_id IF NOT EXISTS "
             f"FOR (n:{label}) REQUIRE (n.job_id, n.id) IS UNIQUE"
         )
-        stmts.append(
-            f"CREATE INDEX idx_{lname}_job IF NOT EXISTS FOR (n:{label}) ON (n.job_id)"
-        )
+    # Nodes written before the shared label existed.
+    stmts.append(
+        f"MATCH (n) WHERE n.job_id IS NOT NULL AND NOT n:{CASE_LABEL} SET n:{CASE_LABEL}"
+    )
     return stmts
 
 
@@ -163,8 +169,8 @@ class Neo4jDriver:
 
     # ── Lifecycle ─────────────────────────────────────────────────────────
 
-    async def connect(self) -> None:
-        """Initialize the async Neo4j driver (single init, stale-pool safe)."""
+    async def connect(self, apply_schema: bool = True) -> None:
+        """Initialize the async Neo4j driver. Only the API applies the schema."""
         settings = get_settings()
         async with self._lock:
             if self.connected and self.driver:
@@ -181,14 +187,16 @@ class Neo4jDriver:
                 self.driver = AsyncGraphDatabase.driver(
                     settings.neo4j_uri,
                     auth=(settings.neo4j_user, settings.neo4j_password),
-                    max_connection_pool_size=25,
+                    max_connection_pool_size=50,
+                    connection_acquisition_timeout=10,
                 )
                 async with self.driver.session() as session:
                     result = await session.run("RETURN 1 AS n")
                     await result.consume()
             except Exception as e:
                 # Connection-level failure: degraded mode (warn, not crash).
-                logger.warning(f"Neo4j connection failed: {e}")
+                # The driver keeps retrying, but the schema still needs applying.
+                logger.warning(f"Neo4j connection failed: {type(e).__name__}")
                 self.connected = False
                 return
 
@@ -197,7 +205,8 @@ class Neo4jDriver:
 
             # H-9: schema errors AFTER a successful connection are real
             # configuration problems — propagate and fail startup.
-            await self._apply_schema()
+            if apply_schema:
+                await self._apply_schema()
 
     async def disconnect(self) -> None:
         """Close the Neo4j driver."""
@@ -240,19 +249,33 @@ class Neo4jDriver:
             except Exception as e:
                 raise RuntimeError(f"Neo4j schema introspection failed: {e}") from e
 
-            for cypher in _schema_statements():
-                try:
-                    await session.run(cypher)
-                except Exception as e:
-                    # IF NOT EXISTS covers "already exists"; anything else is real.
-                    raise RuntimeError(f"Neo4j schema statement failed ({cypher}): {e}") from e
-            logger.info("Neo4j schema (composite constraints) applied")
+        for cypher in _schema_statements():
+            try:
+                # Not session.run: this retries when two API processes lock each other out.
+                await self.driver.execute_query(cypher)
+            except Neo4jError as e:
+                # Another API process creating the same rule at the same moment
+                # gets past IF NOT EXISTS. The rule exists either way.
+                if not (e.code or "").endswith("AlreadyExists"):
+                    raise RuntimeError(f"Neo4j schema statement failed: {e.code}") from e
+        logger.info("Neo4j schema (composite constraints) applied")
 
     def _require_driver(self) -> AsyncDriver:
         """H-8: writes/reads that need Neo4j must not silently no-op."""
         if not self.driver or not self.connected:
             raise GraphUnavailable("Neo4j driver is not connected")
         return self.driver
+
+    @asynccontextmanager
+    async def _session(self) -> AsyncIterator[AsyncSession]:
+        """A session whose connection failures surface as GraphUnavailable."""
+        driver = self._require_driver()
+        try:
+            async with driver.session() as session:
+                yield session
+        except (ServiceUnavailable, SessionExpired, ClientError) as e:
+            logger.warning(f"Neo4j request failed: {type(e).__name__}")
+            raise GraphUnavailable("The case graph is not available") from e
 
     # ── Writes (composite-key MERGE, §8) ──────────────────────────────────
 
@@ -268,15 +291,14 @@ class Neo4jDriver:
         Label is allowlisted; properties sanitized. Raises GraphUnavailable
         when Neo4j is down (H-8).
         """
-        driver = self._require_driver()
         safe_label = normalize_label(label)
         props = sanitize_properties(properties)
         props["id"] = str(node_id)[:256]
         cypher = f"""
         MERGE (n:{safe_label} {{job_id: $job_id, id: $node_id}})
-        SET n += $props
+        SET n:{CASE_LABEL}, n += $props
         """
-        async with driver.session() as session:
+        async with self._session() as session:
             await session.run(
                 cypher,
                 job_id=str(job_id)[:128],
@@ -305,7 +327,6 @@ class Neo4jDriver:
         Raises:
             GraphUnavailable — Neo4j down (H-8).
         """
-        driver = self._require_driver()
         src = normalize_label(source_label)
         tgt = normalize_label(target_label)
         rel = normalize_rel_type(rel_type)
@@ -318,7 +339,7 @@ class Neo4jDriver:
         SET r += $props
         RETURN count(r) AS matched
         """
-        async with driver.session() as session:
+        async with self._session() as session:
             result = await session.run(
                 cypher,
                 job_id=str(job_id)[:128],
@@ -338,12 +359,11 @@ class Neo4jDriver:
         """Batch MERGE multiple job-scoped nodes in a single transaction."""
         if not nodes:
             return 0
-        driver = self._require_driver()
         safe_label = normalize_label(label)
         cypher = f"""
         UNWIND $nodes AS node
         MERGE (n:{safe_label} {{job_id: $job_id, id: node.id}})
-        SET n += node.props
+        SET n:{CASE_LABEL}, n += node.props
         """
         batch = [
             {
@@ -352,7 +372,7 @@ class Neo4jDriver:
             }
             for n in nodes
         ]
-        async with driver.session() as session:
+        async with self._session() as session:
             result = await session.run(cypher, nodes=batch, job_id=str(job_id)[:128])
             await result.consume()
         logger.info(f"Batch MERGE: {len(batch)} {safe_label} nodes")
@@ -360,28 +380,23 @@ class Neo4jDriver:
 
     # ── Reads (job-scoped, bounded — M-30, C-7) ───────────────────────────
 
-    async def get_subgraph(self, job_id: str, hops: int = 2) -> dict[str, Any]:
-        """Get the job-scoped subgraph (nodes + edges), bounded (M-30)."""
-        driver = self._require_driver()
-        safe_hops = min(max(int(hops or 2), 1), SUBGRAPH_HOPS_MAX)
-        # Two-pass (seed nodes, then edges) keeps the traversal bounded and
-        # deterministic under caps; safe_hops retained for API parity/future use.
-        _ = safe_hops
+    async def get_subgraph(self, job_id: str) -> dict[str, Any]:
+        """All nodes and edges of a case, up to the read limits."""
         nodes_cypher = f"""
-        MATCH (n {{job_id: $job_id}})
+        MATCH (n:{CASE_LABEL} {{job_id: $job_id}})
         RETURN n.id AS id,
                coalesce(n.name, n.id) AS label,
-               labels(n)[0] AS type,
+               [l IN labels(n) WHERE l <> '{CASE_LABEL}'][0] AS type,
                properties(n) AS props
         LIMIT {SUBGRAPH_NODE_CAP}
         """
         edges_cypher = f"""
-        MATCH (a {{job_id: $job_id}})-[r]->(b {{job_id: $job_id}})
+        MATCH (a:{CASE_LABEL} {{job_id: $job_id}})-[r]->(b:{CASE_LABEL} {{job_id: $job_id}})
         RETURN a.id AS source, b.id AS target,
                type(r) AS type, properties(r) AS props
         LIMIT {SUBGRAPH_EDGE_CAP}
         """
-        async with driver.session() as session:
+        async with self._session() as session:
             nodes_result = await session.run(nodes_cypher, job_id=str(job_id)[:128])
             nodes = [
                 {
@@ -404,48 +419,14 @@ class Neo4jDriver:
             ]
         return {"nodes": nodes, "edges": edges}
 
-    async def get_connected_nodes(
-        self, node_id: str, job_id: str, limit: int = CONNECTED_NODES_CAP
-    ) -> list[dict[str, Any]]:
-        """
-        §17 persona grounding: one node + its DIRECTLY connected neighbours,
-        job-scoped. Person-type filtering is the caller's responsibility
-        (exact allowlisted match — no substring).
-        """
-        driver = self._require_driver()
-        cap = min(max(int(limit or 1), 1), CONNECTED_NODES_CAP)
-        cypher = f"""
-        MATCH (center {{job_id: $job_id, id: $node_id}})
-        OPTIONAL MATCH (center)-[r]-(neighbour {{job_id: $job_id}})
-        RETURN center.id AS center_id,
-               labels(center)[0] AS center_type,
-               properties(center) AS center_props,
-               collect(DISTINCT {{
-                   id: neighbour.id,
-                   type: labels(neighbour)[0],
-                   props: properties(neighbour),
-                   rel: type(r)
-               }})[..{cap}] AS neighbours
-        """
-        async with driver.session() as session:
+    async def delete_case(self, job_id: str) -> None:
+        """Remove everything stored for a case."""
+        async with self._session() as session:
             result = await session.run(
-                cypher, job_id=str(job_id)[:128], node_id=str(node_id)[:256]
+                f"MATCH (n:{CASE_LABEL} {{job_id: $job_id}}) DETACH DELETE n",
+                job_id=str(job_id)[:128],
             )
-            record = await result.single()
-            if not record:
-                return []
-            out = [
-                {
-                    "id": record["center_id"],
-                    "type": record["center_type"],
-                    "props": record["center_props"],
-                    "rel": None,
-                }
-            ]
-            for nb in record["neighbours"] or []:
-                if nb and nb.get("id"):
-                    out.append(nb)
-            return out
+            await result.consume()
 
     async def health(self) -> dict[str, Any]:
         """Health check (never raises)."""
@@ -457,7 +438,8 @@ class Neo4jDriver:
                 await result.consume()
             return {"status": "ok"}
         except Exception as e:
-            return {"status": "error", "detail": str(e)[:200]}
+            logger.warning(f"Neo4j health check failed: {type(e).__name__}")
+            return {"status": "error"}
 
 
 # ── Module-level singleton ────────────────────────────────────────────────

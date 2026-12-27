@@ -1,5 +1,5 @@
 #!/bin/bash
-# CrimeScope v4.4.0 — API container entrypoint (master plan §24).
+# CrimeScope API container entrypoint (master plan §24).
 #
 # Role selection:
 #   - services that pass a custom command (celery worker/beat) run that
@@ -8,8 +8,8 @@
 #
 # DB bootstrap sequence:
 #   1. Wait for Postgres (30 x 1s TCP probe against DATABASE_URL host:port)
-#   2. Legacy-schema check: a pre-alembic database gets `alembic stamp head`
-#      so step 3 is a no-op baseline instead of a crash on existing tables
+#   2. Legacy-schema check: a pre-alembic database is stamped with the first revision
+#      so step 3 adds only what is missing instead of crashing on existing tables
 #   3. `alembic upgrade head` (idempotent)
 #   4. `python -m app.db.init_db` (idempotent seed: admin user)
 #   5. exec uvicorn (PID 1, clean signal handling)
@@ -48,7 +48,7 @@ until postgres_ready; do
 done
 echo "[entrypoint] Postgres reachable"
 
-# ── 2. Legacy-schema check → alembic stamp head ────────────────────────
+# ── 2. Legacy-schema check → stamp the first revision ────────────────────────
 schema_state="$(python -c "
 import asyncio, os
 import asyncpg
@@ -80,7 +80,7 @@ asyncio.run(main())
 case "$schema_state" in
     legacy)
         echo "[entrypoint] Legacy (pre-alembic) schema detected — stamping baseline"
-        alembic stamp head
+        alembic stamp 62c648a20dd0
         ;;
     managed|empty)
         echo "[entrypoint] Schema state: $schema_state"
@@ -98,4 +98,7 @@ python -m app.db.init_db
 
 # ── 5. Start API ───────────────────────────────────────────────────────
 echo "[entrypoint] Starting uvicorn..."
-exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers "${UVICORN_WORKERS:-2}"
+# Only the proxy on the private container network may state the visitor's address.
+exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers "${UVICORN_WORKERS:-2}" \
+    --proxy-headers --forwarded-allow-ips "${TRUSTED_PROXIES:-172.16.0.0/12,192.168.0.0/16,10.0.0.0/8}" \
+    --ws-max-size 8192 --no-server-header --timeout-graceful-shutdown 20

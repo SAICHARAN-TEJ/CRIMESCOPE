@@ -1,5 +1,5 @@
-"""CrimeScope — repository layer (jobs, scenarios, conversations, users)."""
+"""CrimeScope — repository layer."""
 
-from app.db.repositories import conversations, jobs, scenarios, users
+from app.db.repositories import activity, conversations, evidence, jobs, scenarios, shares, users
 
-__all__ = ["conversations", "jobs", "scenarios", "users"]
+__all__ = ["activity", "conversations", "evidence", "jobs", "scenarios", "shares", "users"]

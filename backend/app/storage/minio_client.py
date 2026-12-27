@@ -1,261 +1,156 @@
 """
-CrimeScope — MinIO Client with Pre-Signed URL Generation.
+CrimeScope — evidence file storage (MinIO or any S3-compatible service).
 
-Security model:
-  - Frontend gets a pre-signed PUT URL and uploads DIRECTLY to MinIO.
-  - Backend never streams large files through the API.
-  - Pre-signed URLs are generated against the PUBLIC endpoint
-    (MINIO_ENDPOINT_PUBLIC) so browsers can reach them; internal operations
-    (downloads, stat, bucket mgmt) use MINIO_ENDPOINT.
-  - Downloads are streamed with a hard size cap (MAX_DOWNLOAD_MB).
-  - Bucket creation is idempotent under concurrent startup.
-  - All agent-facing helpers have async twins via asyncio.to_thread.
+Browsers upload straight to storage with a signed form. The form fixes the file's
+key, type and maximum size, and the storage server enforces all three.
 """
 
 from __future__ import annotations
 
-import asyncio
-import random
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 from minio import Minio
+from minio.datatypes import PostPolicy
+from minio.deleteobjects import DeleteObject
 from minio.error import S3Error
+from urllib3 import PoolManager, Retry, Timeout
+from urllib3.exceptions import HTTPError
 
 from app.core.config import get_settings
 from app.core.logger import get_logger
 
 logger = get_logger("crimescope.storage")
 
-_RETRIES = 3
-_RETRY_BASE_DELAY = 0.2  # seconds
-_RETRY_MAX_DELAY = 2.0
+UPLOAD_EXPIRY_S = 900
+_BUCKET_EXISTS = {"BucketAlreadyOwnedByYou", "BucketAlreadyExists"}
+_FAILURES = (S3Error, HTTPError, OSError, ValueError)
 
 
 class StorageError(Exception):
-    """Typed MinIO/storage failure with bounded retry context."""
-
-    def __init__(self, message: str, *, retriable: bool = False) -> None:
-        super().__init__(message)
-        self.retriable = retriable
-
-
-def _sleep_with_jitter(attempt: int) -> float:
-    return min(_RETRY_BASE_DELAY * (2**attempt) + random.uniform(0, 0.1), _RETRY_MAX_DELAY)
+    """Storage failed or refused."""
 
 
 class MinIOClient:
-    """Async-friendly MinIO wrapper for pre-signed URL operations."""
+    """Blocking client. Call it through asyncio.to_thread from request handlers."""
 
     def __init__(self) -> None:
-        self.client: Minio | None = None          # internal endpoint (ops)
-        self._public_client: Minio | None = None  # public endpoint (presign)
-        self.connected: bool = False
+        self.client: Minio | None = None  # inside the container network
+        self._public: Minio | None = None  # signs forms for the browser's address
 
-    def connect(self) -> None:
-        """Initialize both MinIO clients and ensure the bucket exists (idempotently)."""
-        settings = get_settings()
-        try:
-            self.client = Minio(
-                settings.minio_endpoint,
-                access_key=settings.minio_access_key,
-                secret_key=settings.minio_secret_key,
-                secure=settings.minio_secure,
+    @property
+    def connected(self) -> bool:
+        return self.client is not None
+
+    def connect(self, ensure_bucket: bool = True) -> None:
+        s = get_settings()
+        public_secure = s.minio_secure if s.minio_public_secure is None else s.minio_public_secure
+
+        def make(endpoint: str, secure: bool) -> Minio:
+            # Without a fixed region the client asks the server for it. For the public
+            # address that call would leave the container and fail.
+            return Minio(
+                endpoint, access_key=s.minio_access_key, secret_key=s.minio_secret_key,
+                secure=secure, region=s.minio_region,
+                http_client=PoolManager(
+                    maxsize=20,
+                    timeout=Timeout(connect=3, read=30),
+                    retries=Retry(total=2, backoff_factor=0.2, status_forcelist=[502, 503, 504]),
+                ),
             )
-            # Presign client: uses the public endpoint when configured;
-            # falls back to the internal endpoint (single-host deployments).
-            presign_endpoint = settings.minio_endpoint_public or settings.minio_endpoint
-            if presign_endpoint == settings.minio_endpoint:
-                self._public_client = self.client
-            else:
-                self._public_client = Minio(
-                    presign_endpoint,
-                    access_key=settings.minio_access_key,
-                    secret_key=settings.minio_secret_key,
-                    secure=settings.minio_secure,
-                )
-            self._ensure_bucket(settings.minio_bucket)
-            self.connected = True
-            logger.info(
-                f"MinIO connected: internal={settings.minio_endpoint} "
-                f"presign={presign_endpoint} bucket={settings.minio_bucket}"
-            )
-        except Exception as e:
-            logger.warning(f"MinIO connection failed: {e}")
-            self.connected = False
+
+        self.client = make(s.minio_endpoint, s.minio_secure)
+        self._public = make(s.minio_endpoint_public or s.minio_endpoint, public_secure)
+        if ensure_bucket:
+            try:
+                self._ensure_bucket(s.minio_bucket)
+            except _FAILURES as e:
+                logger.warning("Storage not reachable yet: %s", type(e).__name__)
+
+    def _require(self) -> Minio:
+        if self.client is None:
+            raise StorageError("Storage is not configured")
+        return self.client
 
     def _ensure_bucket(self, bucket: str) -> None:
-        """Create the bucket if missing; concurrent creates are fine (M-36)."""
-        assert self.client is not None
+        client = self._require()
+        if client.bucket_exists(bucket):
+            return
         try:
-            if not self.client.bucket_exists(bucket):
-                try:
-                    self.client.make_bucket(bucket)
-                    logger.info(f"Created MinIO bucket: {bucket}")
-                except S3Error as e:
-                    # BucketAlreadyOwnedByYou / BucketAlreadyExists → ok.
-                    if e.code in ("BucketAlreadyOwnedByYou", "BucketAlreadyExists"):
-                        pass
-                    else:
-                        raise
+            client.make_bucket(bucket)
         except S3Error as e:
-            if e.code in ("BucketAlreadyOwnedByYou", "BucketAlreadyExists"):
-                return
-            raise
+            if e.code not in _BUCKET_EXISTS:  # another process may create it first
+                raise
 
-    # ── Presigned URLs (public endpoint) ───────────────────────────────
+    def upload_form(self, object_key: str, content_type: str, max_bytes: int) -> dict[str, Any]:
+        """Address and fields for one upload of at most max_bytes."""
+        if self._public is None:
+            raise StorageError("Storage is not configured")
+        s = get_settings()
+        policy = PostPolicy(s.minio_bucket, datetime.now(UTC) + timedelta(seconds=UPLOAD_EXPIRY_S))
+        policy.add_equals_condition("key", object_key)
+        policy.add_equals_condition("Content-Type", content_type)
+        policy.add_content_length_range_condition(1, max_bytes)
+        fields = self._public.presigned_post_policy(policy)
+        secure = s.minio_secure if s.minio_public_secure is None else s.minio_public_secure
+        host = s.minio_endpoint_public or s.minio_endpoint
+        return {
+            "upload_url": f"{'https' if secure else 'http'}://{host}/{s.minio_bucket}",
+            "fields": {"key": object_key, "Content-Type": content_type, **fields},
+        }
 
-    def generate_presigned_put(
-        self,
-        object_key: str,
-        content_type: str = "application/octet-stream",
-        expires: int = 600,
-    ) -> str | None:
-        """
-        Generate a pre-signed PUT URL for direct frontend upload.
-
-        Signed against the PUBLIC endpoint so browsers can reach it (§6).
-
-        Args:
-            object_key: The object path in MinIO (e.g., "uploads/abc123/video.mp4")
-            content_type: MIME type for the upload
-            expires: URL expiry in seconds (default 10 minutes)
-
-        Returns:
-            Pre-signed URL string, or None if MinIO is unavailable.
-        """
-        if not self.connected or not self._public_client:
-            return None
-        settings = get_settings()
+    def size(self, object_key: str) -> int | None:
+        """Size in bytes, or None when the object does not exist."""
         try:
-            from datetime import timedelta
-
-            url = self._public_client.presigned_put_object(
-                settings.minio_bucket,
-                object_key,
-                expires=timedelta(seconds=expires),
-            )
-            logger.info(f"Generated presigned PUT: {object_key} (expires {expires}s)")
-            return url
+            return self._require().stat_object(get_settings().minio_bucket, object_key).size
         except S3Error as e:
-            logger.error(f"MinIO presigned URL failed: {e}")
-            return None
+            if e.code in {"NoSuchKey", "NoSuchObject"}:
+                return None
+            raise StorageError("Storage request failed") from e
+        except _FAILURES as e:
+            raise StorageError("Storage is not reachable") from e
 
-    def generate_presigned_get(
-        self,
-        object_key: str,
-        expires: int = 3600,
-    ) -> str | None:
-        """Generate a pre-signed GET URL for downloading (public endpoint)."""
-        if not self.connected or not self._public_client:
-            return None
-        settings = get_settings()
-        try:
-            from datetime import timedelta
-
-            url = self._public_client.presigned_get_object(
-                settings.minio_bucket,
-                object_key,
-                expires=timedelta(seconds=expires),
-            )
-            return url
-        except S3Error as e:
-            logger.error(f"MinIO presigned GET failed: {e}")
-            return None
-
-    # ── Downloads (internal endpoint, capped streaming) ─────────────────
-
-    def get_object_bytes(self, object_key: str) -> bytes | None:
-        """
-        Download an object's bytes with a hard size cap (H-6/M-19).
-
-        Streams in bounded chunks; releases the response in finally.
-        Raises StorageError when the object exceeds MAX_DOWNLOAD_MB.
-        """
-        if not self.connected or not self.client:
-            return None
-        settings = get_settings()
-        max_bytes = settings.max_download_mb * 1024 * 1024
+    def download(self, object_key: str, target: Path) -> None:
+        """Stream an object to disk. Stops at the configured maximum size."""
+        s = get_settings()
+        limit = s.max_download_mb * 1024 * 1024
         response = None
         try:
-            response = self.client.get_object(settings.minio_bucket, object_key)
-            chunks: list[bytes] = []
-            total = 0
-            while True:
-                chunk = response.read(1024 * 1024)
-                if not chunk:
-                    break
-                total += len(chunk)
-                if total > max_bytes:
-                    raise StorageError(
-                        f"Object {object_key} exceeds max download size "
-                        f"({settings.max_download_mb} MB)"
-                    )
-                chunks.append(chunk)
-            return b"".join(chunks)
-        except StorageError:
-            raise
-        except Exception as e:
-            logger.error(f"MinIO get_object failed for {object_key}: {e}")
-            return None
+            response = self._require().get_object(s.minio_bucket, object_key)
+            written = 0
+            with target.open("wb") as f:
+                for chunk in response.stream(1024 * 1024):
+                    written += len(chunk)
+                    if written > limit:
+                        raise StorageError(f"The file is larger than {s.max_download_mb} MB")
+                    f.write(chunk)
+        except _FAILURES as e:
+            logger.warning("Download failed: %s", type(e).__name__)
+            raise StorageError("The file could not be downloaded") from e
         finally:
             if response is not None:
-                try:
-                    response.close()
-                    response.release_conn()
-                except Exception:
-                    pass
+                response.close()
+                response.release_conn()
 
-    # ── Stat (size/content-type verification for /analysis/start) ──────
-
-    def stat_object(self, object_key: str) -> Any | None:
-        """Stat an object; returns minio ObjectStat or None."""
-        if not self.connected or not self.client:
-            return None
-        settings = get_settings()
+    def delete(self, object_keys: list[str]) -> None:
         try:
-            return self.client.stat_object(settings.minio_bucket, object_key)
-        except Exception as e:
-            logger.warning(f"MinIO stat_object failed for {object_key}: {e}")
-            return None
+            errors = list(self._require().remove_objects(
+                get_settings().minio_bucket, [DeleteObject(k) for k in object_keys]
+            ))
+        except _FAILURES as e:
+            raise StorageError("Storage is not reachable") from e
+        if errors:
+            raise StorageError(f"{len(errors)} files could not be deleted")
 
-    # ── Async twins (asyncio.to_thread for agent paths, H-7) ───────────
-
-    async def get_object_bytes_async(self, object_key: str) -> bytes | None:
-        return await asyncio.to_thread(self.get_object_bytes, object_key)
-
-    async def stat_object_async(self, object_key: str) -> Any | None:
-        return await asyncio.to_thread(self.stat_object, object_key)
-
-    async def generate_presigned_put_async(
-        self, object_key: str, content_type: str = "application/octet-stream", expires: int = 600
-    ) -> str | None:
-        return await asyncio.to_thread(
-            self.generate_presigned_put, object_key, content_type, expires
-        )
-
-    async def generate_presigned_get_async(self, object_key: str, expires: int = 3600) -> str | None:
-        return await asyncio.to_thread(self.generate_presigned_get, object_key, expires)
-
-    # ── Health ──────────────────────────────────────────────────────────
-
-    def health(self) -> dict:
-        """
-        Health check. Reports `degraded` when connected but the required
-        bucket is missing (M-35) so /healthz can fail readiness.
-        """
-        if not self.connected or not self.client:
-            return {"status": "unavailable"}
-        settings = get_settings()
+    def health(self) -> dict[str, str]:
         try:
-            exists = self.client.bucket_exists(settings.minio_bucket)
-            if not exists:
-                return {"status": "degraded", "bucket_exists": False}
-            return {"status": "ok", "bucket_exists": True}
-        except Exception as e:
-            return {"status": "error", "detail": str(e)}
+            exists = self._require().bucket_exists(get_settings().minio_bucket)
+            return {"status": "ok" if exists else "degraded"}
+        except (StorageError, *_FAILURES):
+            return {"status": "error"}
 
 
-# ── Module-level singleton ────────────────────────────────────────────────
 _minio_client = MinIOClient()
 
 

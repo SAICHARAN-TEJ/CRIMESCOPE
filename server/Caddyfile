@@ -1,0 +1,17 @@
+# The only door to the outside. SITE_ADDRESS and TLS come from .env.
+{$SITE_ADDRESS} {
+	# "internal" makes a certificate here. An e-mail address gets one from Let's Encrypt.
+	# Your own: "/certs/site.crt /certs/site.key"
+	tls {$TLS}
+	encode gzip
+	header Strict-Transport-Security "max-age=63072000"
+	header -Server
+
+	# Evidence uploads. Reading files back this way is not possible.
+	@upload {
+		method POST
+		path /{$MINIO_BUCKET} /{$MINIO_BUCKET}/
+	}
+	reverse_proxy @upload minio:9000
+	reverse_proxy frontend:80
+}

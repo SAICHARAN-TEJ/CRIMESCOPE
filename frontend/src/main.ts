@@ -1,12 +1,11 @@
-import { createApp } from 'vue'
+import { createApp, createSSRApp } from 'vue'
 import { createPinia } from 'pinia'
 import App from './App.vue'
-import router from './router'
-import './styles/design-system.css'
+import { makeRouter } from './router'
+import './styles/app.css'
 
-const pinia = createPinia()
-const app   = createApp(App)
-
-app.use(pinia)
-app.use(router)
-app.mount('#app')
+const root = document.querySelector('#app')!
+const router = makeRouter()
+// Prerendered pages already have content, which is taken over instead of drawn again.
+const app = (root.childElementCount ? createSSRApp : createApp)(App).use(createPinia()).use(router)
+router.isReady().then(() => app.mount(root))

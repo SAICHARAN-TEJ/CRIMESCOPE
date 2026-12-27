@@ -9,7 +9,8 @@ DDL (ix_*) disagreed with the migration catalog (idx_*).
 
 Seed semantics (§2):
   - ADMIN_USERNAME / ADMIN_PASSWORD (env — see app.core.config)
-  - create-if-missing ONLY — a rotated password is never overwritten on
+  - only while there is no administrator, so a removed one does not come back
+  - a rotated password is never overwritten on
     redeploy (IntegrityError from a concurrent worker = idempotent success)
   - bcrypt via app.core.security.hash_password (cost 12)
   - warns loudly when the shipped default credentials are still in use
@@ -50,12 +51,10 @@ async def init_db() -> None:
 
     async with SessionLocal() as session:
         existing = await session.execute(
-            select(User).where(User.username == settings.admin_username)
+            select(User.id).where(User.is_admin | (User.username == settings.admin_username)).limit(1)
         )
-        if existing.scalars().first() is not None:
-            logger.info(
-                f"Admin user '{settings.admin_username}' already present — seed skipped"
-            )
+        if existing.first() is not None:
+            logger.info("An administrator exists — seed skipped")
             await engine.dispose()
             return
 

@@ -1,0 +1,28 @@
+# Evidence cannot leave: the AI runs here, and no container except the front door has
+# a way to the internet. Check it yourself:
+#   docker compose exec pipeline curl -m 5 https://example.com    (must fail)
+
+services:
+  ai:
+    image: ollama/ollama:0.40.21
+    volumes: ["ai_models:/root/.ollama"]
+    environment: { OLLAMA_FLASH_ATTENTION: "1", OLLAMA_KV_CACHE_TYPE: q8_0, OLLAMA_KEEP_ALIVE: 24h }
+    healthcheck:
+      test: ["CMD", "ollama", "show", "crimescope"]
+      interval: 15s
+      timeout: 10s
+      retries: 8
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    deploy: { resources: { reservations: { devices: [{ driver: nvidia, count: all, capabilities: [gpu] }] } } }
+
+  pipeline:
+    depends_on:
+      ai: { condition: service_healthy }
+
+networks:
+  default:
+    internal: true
+
+volumes:
+  ai_models:

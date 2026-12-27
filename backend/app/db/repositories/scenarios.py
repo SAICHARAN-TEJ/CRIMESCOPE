@@ -1,8 +1,8 @@
 """
 CrimeScope — Scenario repository (v4.4 §12).
 
-Raise-on-failure semantics: create/update_result raise WriteFailed after a
-best-effort DLQ enqueue (no silent success, no fake unsaved objects);
+A failed create raises WriteFailed and is not repeated later, because nothing would
+answer it. A failed update_result is queued to be written again.
 get degrades to None (missing or DB-down) so reads never crash callers.
 Statuses are validated against SCENARIO_STATUSES (L-2).
 """
@@ -44,16 +44,6 @@ async def create(
         except Exception as e:
             await session.rollback()
             logger.warning(f"Scenario {scenario_id} create failed: {e}")
-            await queue_failed_write(
-                KIND,
-                {
-                    "action": "create",
-                    "scenario_id": scenario_id,
-                    "job_id": job_id,
-                    "hypothesis": hypothesis,
-                    "status": status,
-                },
-            )
             raise WriteFailed(f"scenario create failed: {scenario_id}") from e
 
 
@@ -104,17 +94,7 @@ async def update_result(
 
 async def _replay(payload: dict) -> None:
     action = payload.get("action")
-    if action == "create":
-        # Idempotent: a concurrent worker may have landed the row already.
-        if await get(payload["scenario_id"]) is not None:
-            return
-        await create(
-            payload["scenario_id"],
-            payload["job_id"],
-            payload["hypothesis"],
-            payload.get("status", "pending"),
-        )
-    elif action == "update_result":
+    if action == "update_result":
         result = await update_result(
             payload["scenario_id"], payload["status"], payload.get("diff_result")
         )

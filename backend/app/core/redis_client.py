@@ -1,174 +1,123 @@
 """
-CrimeScope — Async Redis Client with Pub/Sub support.
+CrimeScope — async Redis client.
 
-Features:
-  - Async connection pool via redis.asyncio
-  - publish_event() for agent progress streaming
-  - subscribe() for WebSocket bridge + unsubscribe() for cleanup
-  - URL redaction in all logs (passwords never emitted)
-  - Connection invalidation on failure (no dead-pool reuse)
-  - Graceful fallback when Redis is unavailable
+Progress events are written to one Redis stream per case. A stream keeps its
+entries, so a browser that connects late or drops out resumes after the last id
+it saw. Pub/sub would lose everything sent in between.
 """
 
 from __future__ import annotations
 
 import json
 import re
-from collections.abc import AsyncIterator
 from typing import Any
 
 import redis.asyncio as aioredis
+from redis.exceptions import RedisError
 
 from app.core.config import get_settings
 from app.core.logger import get_logger
 
 logger = get_logger("crimescope.redis")
 
+EVENT_STREAM_MAXLEN = 3000
+EVENT_STREAM_TTL_S = 6 * 3600
+
 _URL_REDACTION_RE = re.compile(r"://([^:/@]*):([^@]+)@")
 
 
 def redact_url(url: str) -> str:
-    """Mask the password component of a connection URL for safe logging.
-
-    Handles empty usernames (`redis://:pass@host`) and user:pass forms.
-    """
+    """Mask the password in a connection URL before logging it."""
     return _URL_REDACTION_RE.sub(r"://\1:***@", url)
 
 
+def event_stream_key(job_id: str) -> str:
+    return f"crimescope:events:{job_id}"
+
+
 class RedisClient:
-    """Async Redis wrapper with pub/sub helpers."""
+    """The pool reconnects by itself, so a failed command never discards it."""
 
     def __init__(self) -> None:
         self.client: aioredis.Redis | None = None
-        self.connected: bool = False
+
+    @property
+    def connected(self) -> bool:
+        """True once configured. Commands can still fail and callers handle that."""
+        return self.client is not None
 
     async def connect(self) -> None:
-        """Initialize the async Redis connection pool."""
         settings = get_settings()
+        self.client = aioredis.from_url(
+            settings.redis_url,
+            decode_responses=True,
+            # Each live viewer holds one connection while it waits for events.
+            max_connections=settings.max_ws_connections + 50,
+            socket_connect_timeout=5,
+            socket_timeout=10,
+            health_check_interval=30,
+        )
         try:
-            self.client = aioredis.from_url(
-                settings.redis_url,
-                decode_responses=True,
-                max_connections=20,
-                socket_connect_timeout=5,
-                socket_timeout=5,
-            )
             await self.client.ping()
-            self.connected = True
-            logger.info("Redis connected", extra={"url": redact_url(settings.redis_url)})
-        except Exception as e:
-            logger.warning(f"Redis connection failed: {e} — running without cache")
-            self.connected = False
-            await self._invalidate()
-
-    async def _invalidate(self) -> None:
-        """Close and drop a dead client so no caller reuses it (M-7)."""
-        client, self.client = self.client, None
-        self.connected = False
-        if client is not None:
-            try:
-                await client.aclose()
-            except Exception:
-                pass
+            logger.info("Redis connected: %s", redact_url(settings.redis_url))
+        except (RedisError, OSError) as e:
+            logger.warning("Redis not reachable yet, will keep trying: %s", type(e).__name__)
 
     async def disconnect(self) -> None:
-        """Close the Redis connection pool."""
-        if self.client:
-            await self.client.aclose()
-            self.connected = False
-            logger.info("Redis disconnected")
+        client, self.client = self.client, None
+        if client is not None:
+            await client.aclose()
 
     async def publish_event(self, job_id: str, event: dict[str, Any]) -> None:
-        """Publish a JSON event to the Redis channel for a job."""
-        if not self.connected or not self.client:
+        """Append one progress event. Never raises: progress must not fail a case."""
+        if not self.client:
             return
-        channel = f"crimescope:{job_id}"
+        key = event_stream_key(job_id)
         try:
-            payload = json.dumps(event, default=str)
-            await self.client.publish(channel, payload)
-        except Exception as e:
-            logger.warning(f"Redis publish failed: {e}")
-            # Invalidate so subsequent operations don't reuse a dead pool.
-            await self._invalidate()
+            pipe = self.client.pipeline(transaction=False)
+            pipe.xadd(
+                key,
+                {"e": json.dumps(event, default=str)},
+                maxlen=EVENT_STREAM_MAXLEN,
+                approximate=True,
+            )
+            pipe.expire(key, EVENT_STREAM_TTL_S)
+            await pipe.execute()
+        except (RedisError, OSError) as e:
+            logger.warning("Progress event not stored: %s", type(e).__name__)
 
-    async def subscribe(self, job_id: str) -> AsyncIterator[dict[str, Any]]:
-        """
-        Subscribe to a job's Redis channel and yield parsed events.
-        Used by the WebSocket handler to bridge Redis → client.
-        """
-        if not self.connected or not self.client:
-            return
-        channel = f"crimescope:{job_id}"
-        pubsub = self.client.pubsub()
-        try:
-            await pubsub.subscribe(channel)
-            logger.info(f"Subscribed to {channel}")
-            async for message in pubsub.listen():
-                if message["type"] == "message":
-                    try:
-                        data = json.loads(message["data"])
-                        yield data
-                        # Close stream when pipeline completes
-                        if data.get("event") == "PIPELINE_COMPLETE":
-                            break
-                    except json.JSONDecodeError:
-                        continue
-        finally:
-            try:
-                await pubsub.unsubscribe(channel)
-            except Exception:
-                pass
-            await pubsub.aclose()
+    async def read_events(
+        self, job_id: str, after: str, block_ms: int
+    ) -> list[tuple[str, dict[str, Any]]]:
+        """Events after the given id, waiting up to block_ms for the first one."""
+        if not self.client:
+            raise RedisError("Redis is not configured")
+        reply = await self.client.xread(
+            {event_stream_key(job_id): after}, count=200, block=block_ms
+        )
+        events = []
+        for _key, entries in reply or []:
+            for entry_id, fields in entries:
+                try:
+                    events.append((entry_id, json.loads(fields["e"])))
+                except (KeyError, ValueError):
+                    events.append((entry_id, {}))
+        return events
 
-    async def unsubscribe(self, job_id: str) -> None:
-        """
-        Idempotent best-effort unsubscribe from a job channel (M-5).
-
-        The per-subscription cleanup happens in `subscribe()`'s finally block;
-        this covers callers that tracked only the job/channel id.
-        """
-        if not self.connected or not self.client:
-            return
-        channel = f"crimescope:{job_id}"
-        pubsub = self.client.pubsub()
-        try:
-            await pubsub.unsubscribe(channel)
-        except Exception:
-            pass  # Not subscribed — nothing to do.
-        finally:
-            try:
-                await pubsub.aclose()
-            except Exception:
-                pass
-
-    async def set(self, key: str, value: str, ex: int = 300) -> None:
-        """Set a key with expiry."""
-        if self.connected and self.client:
-            await self.client.set(key, value, ex=ex)
-
-    async def get(self, key: str) -> str | None:
-        """Get a key value."""
-        if self.connected and self.client:
-            return await self.client.get(key)
-        return None
+    async def clear_events(self, job_id: str) -> None:
+        if self.client:
+            await self.client.delete(event_stream_key(job_id))
 
     async def health(self) -> dict[str, Any]:
-        """Health check for monitoring."""
-        if not self.connected or not self.client:
+        if not self.client:
             return {"status": "unavailable"}
         try:
             await self.client.ping()
-            info = await self.client.info("memory")
-            return {
-                "status": "ok",
-                "used_memory": info.get("used_memory_human", "?"),
-            }
-        except Exception as e:
-            await self._invalidate()
-            return {"status": "error", "detail": str(e)}
+            return {"status": "ok"}
+        except (RedisError, OSError):
+            return {"status": "error"}
 
 
-# ── Module-level singleton ────────────────────────────────────────────────
 _redis_client = RedisClient()
 
 

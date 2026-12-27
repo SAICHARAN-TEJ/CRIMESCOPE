@@ -1,31 +1,21 @@
 """
-CrimeScope — Abstract Agent Base with Circuit Breaker + Chaos Engineering.
+CrimeScope — shared behaviour of all agents.
 
-All agents inherit from BaseAgent which provides:
-  1. Circuit Breaker — fails fast after N consecutive errors
-  2. Chaos Injector — controlled failure injection for resilience testing
-  3. Guardian Pattern — validate_input() / validate_output() hooks
-  4. Automatic retry with exponential backoff (max 3 attempts)
-  5. Dead Letter Queue — failed jobs pushed to Redis for recovery
-  6. Structured event publishing to Redis
-  7. Timing instrumentation
-
-v4.2: Added @chaos_injector, Guardian pattern, retry logic, DLQ.
+Input and output checks, retry with backoff, a circuit breaker, progress events and
+a dead-letter list for agents that failed for good.
 """
 
 from __future__ import annotations
 
 import asyncio
-import functools
-import random
 import time
 from abc import ABC, abstractmethod
 from enum import Enum
 from typing import Any
 
-from app.core.config import get_settings
 from app.core.logger import get_logger
 from app.core.redis_client import get_redis
+from app.engine.llm import LLMError
 from app.schemas.events import AgentResult, AgentType, EventType, WSEvent
 
 logger = get_logger("crimescope.agent.base")
@@ -100,8 +90,11 @@ class DataIntegrityError(Exception):
         super().__init__(f"[{agent}] DataIntegrityError: {message}")
 
 
-class ChaosError(Exception):
-    """Injected failure for resilience testing (only in chaos mode)."""
+def public_error(error: BaseException | None) -> str:
+    """Text that is safe to show. Unknown errors can contain addresses or secrets."""
+    if isinstance(error, (LLMError, DataIntegrityError)):
+        return str(error)
+    return "This step failed because of an internal error"
 
 
 # ── Circuit Breaker ───────────────────────────────────────────────────────
@@ -160,52 +153,6 @@ class CircuitBreaker:
                 f"Circuit breaker → OPEN after {self.failure_count} failures "
                 f"(cooldown {self.recovery_timeout}s)"
             )
-
-
-# ── Chaos Injector Decorator ──────────────────────────────────────────────
-
-
-def chaos_injector(func):
-    """
-    Decorator that injects controlled failures when ENABLE_CHAOS_MODE is True.
-
-    Effects (probabilistic):
-      - Random delay (1-5% chance, up to chaos_max_delay_ms)
-      - Random exception (chaos_failure_rate chance)
-      - Random result drop (chaos_drop_rate chance → returns None)
-
-    Usage:
-        @chaos_injector
-        async def _execute(self, job_id, payload):
-            ...
-    """
-    @functools.wraps(func)
-    async def wrapper(*args, **kwargs):
-        settings = get_settings()
-        if not settings.enable_chaos_mode:
-            return await func(*args, **kwargs)
-
-        # ── Inject random delay ──────────────────────────────────
-        if random.random() < 0.05:
-            delay = random.randint(100, settings.chaos_max_delay_ms) / 1000
-            logger.warning(f"🔥 CHAOS: Injecting {delay:.2f}s delay into {func.__qualname__}")
-            await asyncio.sleep(delay)
-
-        # ── Inject random failure ────────────────────────────────
-        if random.random() < settings.chaos_failure_rate:
-            logger.warning(f"🔥 CHAOS: Injecting failure into {func.__qualname__}")
-            raise ChaosError(f"Chaos-injected failure in {func.__qualname__}")
-
-        result = await func(*args, **kwargs)
-
-        # ── Inject result drop ───────────────────────────────────
-        if random.random() < settings.chaos_drop_rate:
-            logger.warning(f"🔥 CHAOS: Dropping result from {func.__qualname__}")
-            return None
-
-        return result
-
-    return wrapper
 
 
 # ── Dead Letter Queue ─────────────────────────────────────────────────────
@@ -273,7 +220,6 @@ class BaseAgent(ABC):
 
     The base class handles:
       - Circuit breaking with automatic retry (3 attempts, exponential backoff)
-      - Chaos injection (when enabled)
       - Input/output validation (Guardian pattern)
       - Dead letter queue on permanent failure
       - Timing and event publishing
@@ -312,7 +258,7 @@ class BaseAgent(ABC):
         Execute the agent with circuit breaker, retry, and Guardian validation.
 
         This is the PUBLIC entry point called by the Supervisor.
-        Implements: Input Guard → Retry Loop → Chaos → Execute → Output Guard → DLQ
+        Implements: Input Guard → Retry Loop → Execute → Output Guard → DLQ
         """
         redis = get_redis()
 
@@ -365,12 +311,6 @@ class BaseAgent(ABC):
             try:
                 result = await self._execute(job_id, payload)
 
-                # Handle chaos-dropped results (returned None)
-                if result is None:
-                    raise DataIntegrityError(
-                        self.agent_name, "Agent returned None (possible chaos drop)"
-                    )
-
                 # ── Output Guard ─────────────────────────────────────
                 self.validate_output(result)
 
@@ -401,18 +341,10 @@ class BaseAgent(ABC):
                 )
                 return result
 
-            except ChaosError as e:
+            except (DataIntegrityError, LLMError) as e:
+                # Bad data stays bad, and the model client has already retried.
                 last_error = e
-                logger.warning(f"{self.agent_name} chaos failure (attempt {attempt}/{self.max_retries})")
-                # Always retry chaos failures
-                if attempt < self.max_retries:
-                    await asyncio.sleep(self.retry_backoff_base * (2 ** (attempt - 1)))
-                continue
-
-            except DataIntegrityError as e:
-                last_error = e
-                logger.error(f"{self.agent_name} data integrity error: {e}")
-                # Don't retry data integrity errors — they won't self-resolve
+                logger.error(f"{self.agent_name} failed: {e}")
                 break
 
             except Exception as e:
@@ -430,20 +362,20 @@ class BaseAgent(ABC):
         elapsed = (time.time() - start) * 1000
         self.circuit.record_failure()
 
-        error_msg = f"{self.agent_name} failed after {self.max_retries} attempts: {last_error}"
-        logger.error(error_msg)
+        logger.error(f"{self.agent_name} gave up: {type(last_error).__name__}: {last_error}")
+        error_msg = public_error(last_error)
 
         # Push to dead letter queue
         await _push_to_dead_letter(job_id, self.agent_name, str(last_error))
 
         # Notify frontend with recoverable flag
-        recoverable = isinstance(last_error, (ChaosError, TimeoutError, OSError))
+        recoverable = isinstance(last_error, (TimeoutError, OSError))
         await redis.publish_event(job_id, WSEvent(
             event=EventType.AGENT_ERROR,
             job_id=job_id,
             agent=self.agent_type,
             data={
-                "error": str(last_error),
+                "error": error_msg,
                 "processing_time_ms": elapsed,
                 "attempts": self.max_retries,
                 "recoverable": recoverable,
