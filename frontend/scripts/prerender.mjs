@@ -1,6 +1,6 @@
 /** Writes each public page as finished HTML, plus sitemap.xml and robots.txt. Runs after both vite builds. */
-import { readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { headOf, PAGES, render, SITE_URL } from '../dist-server/entry-server.js'
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { GUIDES, headOf, PAGES, render, SITE_URL } from '../dist-server/entry-server.js'
 
 const manifest = JSON.parse(await readFile('dist/.vite/ssr-manifest.json', 'utf8'))
 const shell = await readFile('dist/index.html', 'utf8')
@@ -17,6 +17,7 @@ const styles = (modules) =>
     .filter((f) => f.endsWith('.css'))
     .map((f) => `\n  <link rel="stylesheet" href="${f}" />`).join('')
 
+await mkdir('dist/guides', { recursive: true })
 for (const page of PAGES) {
   const { html, modules } = await render(page.path)
   if (html.length < 2000) throw new Error(`${page.path} is nearly empty`)
@@ -28,10 +29,14 @@ await writeFile('dist/404.html', fill('<title>Page not found</title>' + styles(m
 await writeFile('dist/shell.html', shell.replace('</title>', '</title>\n  <meta name="robots" content="noindex" />'))
 await rename('dist/home.html', 'dist/index.html')
 
-const today = new Date().toISOString().slice(0, 10)
+// Only a date that means something: Google ignores dates that change with every build.
+const changed = (path) => {
+  const guide = GUIDES.find((g) => g.path === path)
+  return guide ? `<lastmod>${guide.changed}</lastmod>` : ''
+}
 await writeFile('dist/sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-${PAGES.map((p) => `  <url><loc>${SITE_URL}${p.path}</loc><lastmod>${today}</lastmod></url>`).join('\n')}
+${PAGES.map((p) => `  <url><loc>${SITE_URL}${p.path}</loc>${changed(p.path)}</url>`).join('\n')}
 </urlset>
 `)
 await writeFile('dist/robots.txt', `User-agent: *\nAllow: /\n\nSitemap: ${SITE_URL}/sitemap.xml\n`)

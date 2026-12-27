@@ -7,6 +7,9 @@ interface ImportMetaEnv {
   /** Public address of the website, for links that search engines read. */
   readonly VITE_SITE_URL: string | undefined
   readonly VITE_SALES_EMAIL: string | undefined
+  /** The codes Google Search Console and Bing Webmaster Tools give you to prove the site is yours. */
+  readonly VITE_GOOGLE_SITE_VERIFICATION: string | undefined
+  readonly VITE_BING_SITE_VERIFICATION: string | undefined
 }
 
 interface ImportMeta {

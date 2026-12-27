@@ -1,9 +1,10 @@
 import { expect, test } from '@playwright/test'
 
-test('a finding on the home page marks its words in the evidence', async ({ page }) => {
+test('a finding on the home page marks its lines in both statements', async ({ page }) => {
   await page.goto('/')
-  await page.getByRole('button', { name: 'The camera does not show who it was.' }).click()
-  await expect(page.locator('.paper mark')).toHaveText('Their faces are not visible')
+  await page.getByRole('button', { name: 'Who had the van?' }).click()
+  await expect(page.locator('.desk mark')).toHaveText(['A. A white one. Other people have keys too.', 'A. I do not know.', 'A. A white van by the gate on Pier 4.'])
+  await expect(page.getByText('Hale, page 1, lines 6 and 8')).toBeVisible()
 })
 
 test('the demo case runs, and every quote opens its place', async ({ page }) => {
@@ -24,8 +25,8 @@ test('the demo case runs, and every quote opens its place', async ({ page }) => 
 test('sign-in explains when the service is unavailable', async ({ page }) => {
   await page.route('**/api/v1/**', (r) => r.fulfill({ status: 401, json: { detail: 'The username or password is not correct' } }))
   await page.goto('/app')
-  await page.getByLabel('Username').fill('ann')
-  await page.getByLabel('Password').fill('wrong-password')
-  await page.getByRole('button', { name: 'Sign in' }).click()
+  await page.getByLabel('Username or e-mail').fill('ann')
+  await page.getByLabel('Password', { exact: true }).fill('wrong-password')
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
   await expect(page.getByRole('alert')).toHaveText('The username or password is not correct')
 })

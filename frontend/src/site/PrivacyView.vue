@@ -10,6 +10,7 @@ import { BRAND } from '@/brand'
       <div>
         <p>It sets no cookies and uses no analytics, advertising or outside fonts. The demo case runs in your browser and sends nothing.</p>
         <p>The website is hosted by Vercel, which processes technical data such as your IP address to deliver the pages.</p>
+        <p>If you came here from one of our ads and write to us, the e-mail contains the name of that ad. You see it before you send it and can delete it.</p>
         <p>If you write to us, we use your message only to answer it. Issues on GitHub are public.</p>
       </div>
     </section>

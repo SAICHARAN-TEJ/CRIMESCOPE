@@ -33,7 +33,7 @@ const yearly = computed(() => (count.value * PRICE_PER_PERSON * 12).toLocaleStri
     </section>
 
     <section class="compare">
-      <h2 class="big">What each plan includes</h2>
+      <h2 class="head">What each plan includes</h2>
       <div class="scroll" tabindex="0" role="region" aria-label="Plan comparison">
         <table>
           <thead><tr><td /><th v-for="p in PLANS" :key="p.id" scope="col">{{ p.name }}</th></tr></thead>
@@ -60,11 +60,11 @@ const yearly = computed(() => (count.value * PRICE_PER_PERSON * 12).toLocaleStri
 .plans { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-block: 1px solid var(--line); }
 .plan { display: grid; gap: 0.6rem; align-content: start; grid-row: span 5; grid-template-rows: subgrid; padding: 2rem clamp(1rem, 2.5vw, 2.25rem); border-left: 1px solid var(--line); }
 .plan:first-child { padding-left: 0; border-left: 0; }
-.price { font: 600 2.5rem/1.1 var(--font-display); letter-spacing: -0.03em; }
+.price { font: 560 2.25rem/1.15 var(--font-head); }
 .plan .btn { width: fit-content; margin-top: 0.75rem; }
 .sum { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; padding-block: 2rem; font-size: 1.3125rem; }
 .sum .input { width: 6rem; font-size: 1.3125rem; }
-.compare { padding-block: clamp(2rem, 6vh, 4rem); }
+.compare { padding-block: clamp(2rem, 6vh, 4rem); border-top: 1px solid var(--line); }
 .scroll { margin-top: 1.75rem; overflow-x: auto; }
 table { width: 100%; min-width: 40rem; border-collapse: collapse; }
 th, td { padding: 0.85rem 1rem 0.85rem 0; border-top: 1px solid var(--line); text-align: left; vertical-align: top; }

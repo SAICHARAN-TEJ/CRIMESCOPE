@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { account, auth, team } from '@/api'
+import { account, team } from '@/api'
 import { messageOf } from '@/store'
 import type { Activity, Team } from '@/types'
 
 const PLANS = { community: 'Community', team: 'Team', enterprise: 'Enterprise' }
 const ACTIONS: Record<string, string> = {
   signed_in: 'signed in', sign_in_failed: 'failed to sign in', account_created: 'created an account',
-  password_changed: 'changed the password', person_added: 'added a person', person_removed: 'removed a person',
+  password_changed: 'changed the password', signed_out: 'signed out', device_signed_out: 'signed out a device',
+  session_stolen: 'had a copied session, which was ended', second_step_added: 'added a way to sign in', second_step_removed: 'removed a way to sign in',
+  recovery_codes_made: 'made new recovery codes', email_changed: 'changed the e-mail address', sign_in_reset: 'reset the sign-in of', person_added: 'added a person', person_removed: 'removed a person',
   case_started: 'started a case', case_opened: 'opened a case', case_run_again: 'ran a case again', case_deleted: 'deleted a case',
   case_shared: 'shared a case', case_unshared: 'stopped sharing a case', evidence_read: 'read the evidence',
   question_asked: 'asked a question', what_if_asked: 'asked a what-if', report_exported: 'exported a report',
@@ -20,7 +22,8 @@ const problem = ref('')
 const done = ref('')
 const busy = ref(false)
 const adding = ref(false)
-const form = ref({ username: '', password: '', admin: false })
+const form = ref({ username: '', admin: false })
+const handover = ref<{ name: string; link: string }>()
 const leaving = ref('')
 const confirmDialog = ref<HTMLDialogElement>()
 
@@ -56,12 +59,15 @@ const older = () => run(async () => {
   more.value = next.length === 100
 })
 const add = () => run(async () => {
-  const { username, password, admin } = form.value
-  await auth.addPerson(username.trim().toLowerCase(), password, admin)
+  const name = form.value.username.trim().toLowerCase()
+  hand(name, (await team.add(name, form.value.admin)).code)
   adding.value = false
-  form.value = { username: '', password: '', admin: false }
+  form.value = { username: '', admin: false }
   await load()
-}, 'Account created. Pass on the username and password safely.')
+})
+const hand = (name: string, code: string) => { handover.value = { name, link: `${location.origin}/activate#${code}` } }
+const reset = (name: string) => run(async () => { hand(name, (await team.reset(name)).code); await load() })
+const copy = () => run(() => navigator.clipboard.writeText(handover.value!.link), 'Copied.')
 function ask(username: string) {
   leaving.value = username
   confirmDialog.value?.showModal()
@@ -98,14 +104,21 @@ const check = () => run(async () => {
         <p v-if="full" class="soft small">Your plan is full.</p>
         <form v-if="adding" class="stack add" @submit.prevent="add">
           <label class="field"><span>Username</span><input v-model="form.username" class="input" autocomplete="off" autocapitalize="none" spellcheck="false" required /></label>
-          <label class="field"><span>First password</span><input v-model="form.password" class="input" type="password" autocomplete="new-password" minlength="10" required /><small class="soft">At least 10 characters</small></label>
           <label class="check"><input v-model="form.admin" type="checkbox" /> Administrator</label>
           <div class="actions"><button class="btn primary" :disabled="busy">Add person</button><button type="button" class="btn" @click="adding = false">Cancel</button></div>
         </form>
+        <div v-if="handover" class="note handover">
+          <p><strong>Give this link to {{ handover.name }}.</strong> It works once, for 24 hours. With it they choose a password and a second step. You will not learn either.</p>
+          <p class="link">{{ handover.link }}</p>
+          <div class="actions"><button type="button" class="btn" @click="copy">Copy the link</button><button type="button" class="btn plain" @click="handover = undefined">Done</button></div>
+        </div>
         <ul class="rows people">
           <li v-for="p in info.people" :key="p.username">
-            <span><strong>{{ p.username }}</strong><span class="small soft">{{ p.is_admin ? 'Administrator, ' : '' }}{{ p.cases }} {{ p.cases === 1 ? 'case' : 'cases' }}</span></span>
-            <button v-if="p.username !== account?.username" class="btn danger" :disabled="busy" @click="ask(p.username)">Remove</button>
+            <span><strong>{{ p.username }}</strong><span class="small soft">{{ p.is_admin ? 'Administrator, ' : '' }}{{ p.cases }} {{ p.cases === 1 ? 'case' : 'cases' }}{{ p.two_step ? '' : ', has not set up sign-in yet' }}</span></span>
+            <span v-if="p.username !== account?.username" class="actions">
+              <button class="btn" :disabled="busy" :aria-label="`Reset the sign-in of ${p.username}`" @click="reset(p.username)">Reset sign-in</button>
+              <button class="btn danger" :disabled="busy" :aria-label="`Remove ${p.username}`" @click="ask(p.username)">Remove</button>
+            </span>
           </li>
         </ul>
       </section>
@@ -147,9 +160,11 @@ section { display: grid; gap: 0.75rem; }
 section header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem; }
 .actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .add { max-width: 24rem; }
-.check { display: flex; align-items: center; gap: 0.5rem; }
+
 .people li { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 0.75rem 0; }
-.people li > span { display: grid; }
+.people li > span:first-child { display: grid; }
+.handover { display: grid; gap: 0.6rem; }
+.link { font-family: ui-monospace, Consolas, monospace; font-size: 0.875rem; overflow-wrap: anywhere; user-select: all; }
 .log li { display: grid; grid-template-columns: 11rem minmax(0, 1fr); gap: 1rem; padding: 0.6rem 0; overflow-wrap: anywhere; }
 @media (max-width: 40rem) { .log li { grid-template-columns: minmax(0, 1fr); gap: 0; } }
 </style>

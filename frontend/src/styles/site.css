@@ -1,19 +1,49 @@
-/* Shared by the public pages. The app does not load this. */
-:root { --side: clamp(1.25rem, 5vw, 4rem); }
-.wrap { width: min(76rem, 100%); margin-inline: auto; padding-inline: var(--side); }
-.lead { padding-block: clamp(3rem, 9vh, 6rem) clamp(2rem, 5vh, 3.5rem); }
-.lead h1 { max-width: 18ch; font-size: clamp(2.5rem, 6vw, 4.5rem); line-height: 1.04; letter-spacing: -0.033em; }
-.lead > p { max-width: 40rem; margin-top: 1.5rem; font-size: 1.3125rem; line-height: 1.45; letter-spacing: -0.012em; color: var(--ink-2); }
-.lead .btn { margin-top: 1.75rem; margin-right: 0.6rem; }
-.split { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 1.5rem 3rem; padding-block: clamp(2.5rem, 7vh, 4.5rem); }
-.split > h2, .big { font-size: clamp(1.75rem, 3.6vw, 2.75rem); line-height: 1.1; letter-spacing: -0.026em; }
-.split > div { display: grid; gap: 1.1rem; align-content: start; max-width: 40rem; font-size: 1.125rem; line-height: 1.55; min-width: 0; }
-.split > div > * { min-width: 0; }
-.split h3 { margin-top: 0.75rem; font-size: 1.1875rem; }
-.split h3:first-child { margin-top: 0.35rem; }
+/* The public pages. Text runs in one column, and the proof for it stands in the margin beside it. */
+:root { --side: clamp(1.25rem, 5vw, 4rem); --margin: minmax(0, 19rem); }
+.wrap { width: min(74rem, 100%); margin-inline: auto; padding-inline: var(--side); }
+.site h1, .site .head { font-family: var(--font-head); font-weight: 560; letter-spacing: -0.012em; }
+.site h1 { font-size: clamp(2.25rem, 5.2vw, 3.9rem); line-height: 1.08; }
+.site .head { font-size: clamp(1.6rem, 3vw, 2.25rem); line-height: 1.18; }
+.lead { padding-block: clamp(2.5rem, 7vh, 5rem) clamp(1.5rem, 4vh, 2.5rem); }
+.lead h1 { max-width: 19ch; }
+.lead > p, p.big { max-width: 41rem; margin-top: 1.25rem; font-size: 1.25rem; line-height: 1.5; color: var(--ink-2); }
+.go { display: flex; flex-wrap: wrap; gap: 0.6rem; margin-top: 1.75rem; }
+.part { padding-block: clamp(2.25rem, 6vh, 4rem); border-top: 1px solid var(--line); }
+.part > .head { max-width: 26ch; margin-bottom: 1.5rem; }
+
+/* A statement, and its proof beside it */
+.claim { display: grid; grid-template-columns: minmax(0, 1fr) var(--margin); gap: 0.75rem clamp(2rem, 5vw, 4.5rem); padding-block: 1.6rem; }
+.claim + .claim { border-top: 1px solid var(--line); }
+.claim .say { display: grid; gap: 0.8rem; align-content: start; max-width: 41rem; font-size: 1.0625rem; line-height: 1.6; min-width: 0; }
+.claim h2, .claim h3 { font-size: 1.25rem; line-height: 1.35; }
+.proof { align-self: start; padding-left: 1rem; border-left: 3px solid var(--green); font-size: 0.9375rem; line-height: 1.5; color: var(--ink-2); display: grid; gap: 0.5rem; min-width: 0; }
+.proof strong { color: var(--ink); font-weight: 600; }
+
+.text { display: grid; gap: 1rem; max-width: 41rem; font-size: 1.0625rem; line-height: 1.65; }
+.text > * { min-width: 0; }
+.text h2 { margin-top: 1.5rem; font-family: var(--font-head); font-weight: 560; font-size: 1.6rem; line-height: 1.25; }
+.text h3 { margin-top: 0.75rem; font-size: 1.125rem; }
 .dots { display: grid; gap: 0.6rem; padding-left: 1.2rem; list-style: disc; }
-.sheet { padding: clamp(1.25rem, 3vw, 2.25rem); border-radius: 6px; background: var(--bg-raised); box-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.14), 0 16px 40px rgb(0 0 0 / 0.1); font-size: 1.0625rem; line-height: 1.75; }
-.sheet small { display: block; margin-bottom: 0.4rem; color: var(--ink-2); font-size: 0.875rem; }
-.term { overflow-x: auto; padding: 1rem 1.25rem; border-radius: var(--r-m); background: var(--bg-soft); font: 0.9375rem/1.65 ui-monospace, "Cascadia Mono", Consolas, monospace; white-space: pre; }
+.nums { display: grid; gap: 0.75rem; padding-left: 1.4rem; list-style: decimal; }
+.term { overflow-x: auto; padding: 0.8rem 1rem; border-radius: var(--r-m); background: var(--bg-soft); font: 0.875rem/1.6 ui-monospace, "Cascadia Mono", Consolas, monospace; white-space: pre; color: var(--ink); }
+.scroll { overflow-x: auto; }
+.site table { width: 100%; border-collapse: collapse; font-size: 1rem; line-height: 1.45; }
+.site th, .site td { padding: 0.75rem 1rem 0.75rem 0; border-top: 1px solid var(--line); text-align: left; vertical-align: top; }
+.site thead th, .site thead td { border-top: 0; font-weight: 600; }
+.site tbody th { font-weight: 400; }
+.site caption { padding-bottom: 0.5rem; text-align: left; color: var(--ink-2); font-size: 0.9375rem; }
+@media (max-width: 56rem) {
+  .claim { grid-template-columns: minmax(0, 1fr); }
+  .site .tight th, .site .tight td { padding-right: 0.6rem; font-size: 0.8125rem; }
+}
+
+/* Heading on the left, text on the right */
+.split { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 1.25rem 3rem; padding-block: clamp(2.25rem, 6vh, 4rem); border-top: 1px solid var(--line); }
+.split > h2 { font-family: var(--font-head); font-weight: 560; font-size: clamp(1.6rem, 3vw, 2.25rem); line-height: 1.18; letter-spacing: -0.012em; }
+.split > div { display: grid; gap: 1rem; align-content: start; max-width: 41rem; font-size: 1.0625rem; line-height: 1.65; min-width: 0; }
+.split > div > * { min-width: 0; }
+.split h3 { margin-top: 0.75rem; font-size: 1.125rem; }
+.split h3:first-child { margin-top: 0.2rem; }
+.sheet { padding: clamp(1.1rem, 3vw, 1.75rem); background: var(--bg-raised); box-shadow: 0 0 0 1px var(--line), 0 10px 26px rgb(16 27 45 / 0.08); }
+.sheet small { display: block; margin-bottom: 0.3rem; color: var(--ink-2); font-size: 0.875rem; }
 @media (max-width: 56rem) { .split { grid-template-columns: minmax(0, 1fr); } }
-@media (prefers-color-scheme: dark) { .sheet { box-shadow: 0 0 0 0.5px rgb(255 255 255 / 0.18); } }

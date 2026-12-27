@@ -39,7 +39,8 @@ _slots: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] 
 
 @lru_cache(maxsize=1)
 def _leaked() -> frozenset[str]:
-    """Leaked passwords of 12 characters and more, from SecLists (MIT licence)."""
+    """Leaked passwords of 12 characters and more, and the 20,000 most common of any length
+    without the digits and signs around them. From SecLists (MIT licence)."""
     data = gzip.decompress(Path(__file__).with_name("leaked_passwords.txt.gz").read_bytes())
     return frozenset(data.decode().split("\n"))
 
@@ -53,7 +54,9 @@ def check_choice(password: str, *personal: str) -> None:
     rest = plain
     for word in words:
         rest = rest.replace(word, "")
-    if plain in _leaked() or len(set(plain)) < 5 or len(rest) < MIN_LENGTH // 2:
+    # "password1234567" is on no list, and still among the first that are tried.
+    core = plain.strip("0123456789!?.,-_#*+@$ ")
+    if plain in _leaked() or core in _leaked() or len(set(plain)) < 5 or len(rest) < MIN_LENGTH // 2:
         raise HTTPException(422, "This password is easy to guess. A few unrelated words work well")
 
 

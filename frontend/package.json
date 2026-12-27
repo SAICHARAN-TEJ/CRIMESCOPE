@@ -10,6 +10,8 @@
     "build:site": "vue-tsc -b && vite build --ssrManifest && vite build --ssr src/entry-server.ts --outDir dist-server && node scripts/prerender.mjs"
   },
   "dependencies": {
+    "@fontsource-variable/besley": "^6.0.0",
+    "@fontsource-variable/public-sans": "^6.0.1",
     "pinia": "^3.0.2",
     "vis-data": "^7.1.9",
     "vis-network": "^9.1.9",

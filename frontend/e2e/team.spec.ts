@@ -5,7 +5,7 @@ const token = (admin: boolean) =>
   `x.${Buffer.from(JSON.stringify({ sub: 'ana', is_admin: admin })).toString('base64url')}.x`
 
 async function api(page: Page, features: string[]) {
-  const people = [{ username: 'ana', is_admin: true, cases: 1 }, { username: 'ben', is_admin: false, cases: 4 }]
+  const people = [{ username: 'ana', is_admin: true, cases: 1, two_step: true }, { username: 'ben', is_admin: false, cases: 4, two_step: true }]
   const shared: string[] = []
   const calls: string[] = []
   await page.route('**/api/v1/**', async (route) => {
@@ -14,7 +14,7 @@ async function api(page: Page, features: string[]) {
     const call = `${request.method()} ${path}`
     if (request.method() !== 'GET') calls.push(call)
     const reply = (json: unknown, status = 200) => route.fulfill({ status, json })
-    if (path === '/auth/refresh') return reply({ access_token: token(true), expires_in: 900 })
+    if (path === '/auth/refresh') return reply({ next: 'done', access_token: token(true), ticket: '', ways: [], recovery_codes: [] })
     if (call === 'GET /analysis') return reply({ cases: [{ job_id: 'c1', owner: 'ana', status: 'completed', question: 'Who was there?', files: [], created_at: '2026-12-01T10:00:00Z' }] })
     if (call === 'GET /analysis/c1') return reply({ job_id: 'c1', owner: 'ana', mine: true, shared_with: [...shared], status: 'completed', question: 'Who was there?', files: [], error: null, conversation: null, result: { evidence: [], entities: [], relationships: [], perspectives: [], contradictions: [], warnings: [], stages: [], report: { question: '', summary: 'Two accounts differ.', timeline: [], key_findings: [], evidence_gaps: [], recommended_actions: [] } } })
     if (call === 'POST /analysis/c1/share') {
@@ -25,8 +25,10 @@ async function api(page: Page, features: string[]) {
     }
     if (call === 'DELETE /analysis/c1/share/ben') return route.fulfill({ status: 204 })
     if (path === '/analysis/c1/report.docx') return features.includes('export') ? route.fulfill({ body: 'word' }) : reply({ detail: 'Word reports are part of the Team plan' }, 402)
+    if (path === '/auth/config') return reply({ signup: false, mail: true, two_step_required: true, passkeys: true, min_password: 12 })
+    if (call === 'GET /account') return reply({ username: 'ana', email: null, app: true, passkeys: [], codes_left: 8, sessions: [] })
     if (call === 'GET /team') return reply({ plan: features.length ? 'enterprise' : 'community', state: 'active', customer: 'Example & Partners', expires: features.length ? '2027-12-01' : null, problem: '', seats: 3, features, people })
-    if (call === 'POST /auth/users') { people.push({ username: request.postDataJSON().username, is_admin: false, cases: 0 }); return reply({}, 201) }
+    if (call === 'POST /team') { const username = request.postDataJSON().username; people.push({ username, is_admin: false, cases: 0, two_step: false }); return reply({ username, code: 'one-time-code-123456' }, 201) }
     if (call === 'DELETE /team/ben') { people.splice(1, 1); return route.fulfill({ status: 204 }) }
     if (path === '/team/activity') return reply({ rows: [{ id: 1, at: '2026-12-27T10:00:00.000+00:00', actor: 'ben', action: 'case_opened', target: 'c1', detail: '', ip: '' }] })
     if (path === '/team/activity/check') return reply({ rows: 1, intact: true, broken_at: null, latest_seal: '' })
@@ -38,8 +40,8 @@ async function api(page: Page, features: string[]) {
 test('an administrator manages people and checks the activity log', async ({ page }) => {
   const calls = await api(page, ['sharing', 'export', 'activity'])
   await page.goto('/app')
-  await page.getByRole('button', { name: 'ana' }).click()
-  await page.getByRole('link', { name: 'People and plan' }).click()
+  await page.getByRole('link', { name: 'ana' }).click()
+  await page.getByRole('link', { name: 'People, plan and activity' }).click()
   await expect(page.getByText(/Licensed to Example & Partners until .*2027/)).toBeVisible()
   await expect(page.getByText('ben opened a case')).toBeVisible()
   await page.getByRole('button', { name: 'Check for changes' }).click()
@@ -47,12 +49,12 @@ test('an administrator manages people and checks the activity log', async ({ pag
 
   await page.getByRole('button', { name: 'Add a person' }).click()
   await page.getByRole('textbox', { name: 'Username' }).fill('Cleo')
-  await page.getByLabel('First password').fill('river-stone-49x')
   await page.getByRole('button', { name: 'Add person', exact: true }).click()
-  await expect(page.getByText('cleo', { exact: true })).toBeVisible()
+  await expect(page.getByText(/activate#one-time-code-123456/)).toBeVisible()
+  await expect(page.getByText('has not set up sign-in yet')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Add a person' })).toBeDisabled() // the plan is full
 
-  await page.getByRole('button', { name: 'Remove' }).first().click()
+  await page.getByRole('button', { name: 'Remove ben' }).click()
   await page.getByRole('button', { name: 'Remove person' }).click()
   await expect(page.getByText('ben was removed. Their cases are now yours.')).toBeVisible()
   expect(calls).toContain('DELETE /team/ben')

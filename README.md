@@ -19,17 +19,17 @@ Anything that could not be read or checked is listed, and the case is marked inc
 Needs Docker.
 
 ```bash
-cp .env.example .env   # then set JWT_SECRET, ADMIN_PASSWORD and OPENROUTER_API_KEY
+cp .env.example .env   # then set JWT_SECRET, DATA_KEY, ADMIN_PASSWORD and OPENROUTER_API_KEY
 docker compose up -d --build
 ```
 
-Open http://localhost:3000. Set `ENVIRONMENT=production` for real use: the API then refuses to start with default passwords. Set `ALLOW_SIGNUP=true` to let people create their own accounts.
+Open http://localhost:3000. Set `ENVIRONMENT=production` for real use: the API then refuses to start with default passwords. Everybody signs in with two steps: a passkey, or a password and an authenticator app. Administrators add people under "People" and hand over a link that works once. With an e-mail server in `.env`, `ALLOW_SIGNUP=true` lets people sign up themselves. Details: [security design](docs/SECURITY.md), [how many people it can carry](docs/SCALING.md).
 
 More cases at once: `docker compose up -d --scale pipeline=3 --scale media=3`.
 
 ## On a real server
 
-`scripts/install.sh --address evidence.example.com --ai local` makes random passwords, turns on HTTPS and leaves one door open: port 443. With `--ai local`, the containers that hold evidence have no route to the internet. `scripts/backup.sh` saves and restores everything. `scripts/offline_package.sh` makes a folder for servers without internet.
+`scripts/install.sh --address evidence.example.com --admin ana.berger --ai local` makes random passwords, turns on HTTPS and leaves one door open: port 443. With `--ai local`, the containers that hold evidence have no route to the internet. `scripts/backup.sh` saves and restores everything. `scripts/offline_package.sh` makes a folder for servers without internet.
 
 ## Plans
 
@@ -50,13 +50,13 @@ Run the AI on your own computer and the evidence never leaves it. Needs an NVIDI
 ollama create crimescope -f models/Modelfile   # downloads Qwen3.5-9B from Hugging Face, 6.6 GB
 ```
 
-Then use the "run the AI on this computer" lines in [.env.example](.env.example). Measured on an RTX 4060 laptop, using made-up cases with known answers: a case with two documents, a photo and a short video takes about 7 minutes; 5 of 6 planted contradictions were found, with 4 weak extra ones in 12 runs. A large paid model is faster and reasons better, so check a local model's free-text answers against the quotes with extra care.
+Then use the "run the AI on this computer" lines in [.env.example](.env.example). Measured on an RTX 4060 laptop, using made-up cases with known answers: a case with two documents, a photo and a short video takes about 7 minutes; 6 of 6 planted contradictions were found, with 10 weak extra ones in 12 runs (an earlier run: 5 of 6 and 4). A large paid model is faster and reasons better, so check a local model's free-text answers against the quotes with extra care.
 
 `python scripts/evaluate_models.py` scores any other model on the same cases.
 
 ## Product website
 
-`frontend` holds the app and the website. `npm run build:site` writes every public page as finished HTML with a sitemap (Vercel uses it). `VITE_SITE=off npm run build` makes only the app, as in the Docker image. Set `VITE_SITE_URL` and `VITE_SALES_EMAIL` when building the site. The product name is in `frontend/src/brand.ts` and `PRODUCT_NAME`.
+`frontend` holds the app and the website. `npm run build:site` writes every public page as finished HTML with a sitemap (Vercel uses it). `VITE_SITE=off npm run build` makes only the app, as in the Docker image. Set `VITE_SITE_URL` and `VITE_SALES_EMAIL` when building the site, and `VITE_GOOGLE_SITE_VERIFICATION` for Search Console. The product name is in `frontend/src/brand.ts` and `PRODUCT_NAME`.
 
 ## Develop
 

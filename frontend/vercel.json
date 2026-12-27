@@ -2,7 +2,7 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "rewrites": [
     {
-      "source": "/(app|demo|team)",
+      "source": "/(app|demo|team|account|activate)",
       "destination": "/shell"
     },
     {
