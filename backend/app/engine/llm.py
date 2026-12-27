@@ -69,7 +69,7 @@ async def chat(
     model: str,
     history: list[dict[str, str]] | None = None,
     json_mode: bool = False,
-    timeout: float = 120,
+    timeout: float = 180,
 ) -> str:
     """Ask the model once and return its text."""
     settings = get_settings()
@@ -84,6 +84,8 @@ async def chat(
             {"role": "user", "content": user},
         ],
     }
+    if settings.llm_reasoning_effort:
+        body["reasoning_effort"] = settings.llm_reasoning_effort
     if json_mode:
         body["response_format"] = {"type": "json_object"}
 
@@ -91,11 +93,14 @@ async def chat(
         for attempt in range(_ATTEMPTS):
             response = None
             try:
-                response = await client.post(
-                    f"{settings.llm_base_url.rstrip('/')}/chat/completions",
-                    headers={"Authorization": f"Bearer {settings.openrouter_api_key}"},
-                    json=body,
-                )
+                # The client's own timeout measures silence, and OpenRouter keeps sending
+                # filler while a model thinks. This one limits the whole call.
+                async with asyncio.timeout(timeout):
+                    response = await client.post(
+                        f"{settings.llm_base_url.rstrip('/')}/chat/completions",
+                        headers={"Authorization": f"Bearer {settings.openrouter_api_key}"},
+                        json=body,
+                    )
                 if response.status_code in _FATAL:
                     # The body can echo evidence, so only the status is logged.
                     logger.error("Model call refused: HTTP %s (%s)", response.status_code, model)
@@ -104,7 +109,7 @@ async def chat(
                 content = response.json()["choices"][0]["message"]["content"]
                 if content:
                     return content
-            except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as e:
+            except (httpx.HTTPError, TimeoutError, KeyError, IndexError, TypeError, ValueError) as e:
                 logger.warning("Model call failed (try %s): %s", attempt + 1, type(e).__name__)
             if attempt < _ATTEMPTS - 1:
                 await asyncio.sleep(_retry_wait(response, attempt))

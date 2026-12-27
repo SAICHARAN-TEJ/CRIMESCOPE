@@ -152,7 +152,7 @@ class EntityAgent(BaseAgent):
             return self._pattern_matches(chunks)
 
         focus = _FOCUS[payload.get("_consensus_index", 0) % len(_FOCUS)]
-        batches = pack(chunks, BATCH_CHARS)
+        batches = pack(chunks, min(BATCH_CHARS, get_settings().llm_max_input_chars))
         answers = await asyncio.gather(
             *(self._read(batch, focus) for batch in batches), return_exceptions=True
         )

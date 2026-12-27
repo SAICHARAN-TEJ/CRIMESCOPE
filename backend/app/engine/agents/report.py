@@ -13,7 +13,7 @@ from app.core.config import get_settings
 from app.engine import llm
 from app.engine.agents.base import BaseAgent, sanitize_llm_messages
 from app.engine.agents.verify import Corpus
-from app.engine.text import fence, select
+from app.engine.text import fence, plain, select
 from app.schemas.events import AgentResult, AgentType
 
 _REPORT_CHARS = 120_000
@@ -40,7 +40,9 @@ Return one JSON object:
 _ANSWER_PROMPT = f"""You answer an investigator's questions about one case.
 
 {_RULES}
-After a statement, name its source in brackets, for example (statement.pdf, page 3)."""
+After a statement, name its source in brackets, for example (statement.pdf, page 3).
+Give the answer first, then the reasons, in at most four short paragraphs.
+Write plain text without Markdown."""
 
 
 def _case_notes(entities: list[dict], relationships: list[dict], contradictions: list[dict]) -> str:
@@ -96,14 +98,14 @@ class ReportAgent(BaseAgent):
             )
             return AgentResult(
                 agent=self.agent_type, success=True, facts=["Question answered"],
-                insights=[{"message": answer.strip()}],
+                insights=[{"message": plain(answer)}],
             )
 
         question = payload.get("question") or "What happened?"
         used = select(chunks, question, _REPORT_CHARS)
         data = await llm.chat_json(
             _REPORT_PROMPT,
-            f"Investigator's question: {question}\n\n{notes[:30_000]}\n\n{fence(used)}",
+            f"Investigator's question: {question}\n\n{notes[:min(30_000, get_settings().llm_max_input_chars // 2)]}\n\n{fence(used)}",
             model=model,
         )
         summary = str(data.get("summary") or "").strip()

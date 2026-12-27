@@ -249,15 +249,16 @@ class Neo4jDriver:
             except Exception as e:
                 raise RuntimeError(f"Neo4j schema introspection failed: {e}") from e
 
-            for cypher in _schema_statements():
-                try:
-                    await (await session.run(cypher)).consume()
-                except Neo4jError as e:
-                    # Another API process creating the same rule at the same moment
-                    # gets past IF NOT EXISTS. The rule exists either way.
-                    if not (e.code or "").endswith("AlreadyExists"):
-                        raise RuntimeError(f"Neo4j schema statement failed: {e.code}") from e
-            logger.info("Neo4j schema (composite constraints) applied")
+        for cypher in _schema_statements():
+            try:
+                # Not session.run: this retries when two API processes lock each other out.
+                await self.driver.execute_query(cypher)
+            except Neo4jError as e:
+                # Another API process creating the same rule at the same moment
+                # gets past IF NOT EXISTS. The rule exists either way.
+                if not (e.code or "").endswith("AlreadyExists"):
+                    raise RuntimeError(f"Neo4j schema statement failed: {e.code}") from e
+        logger.info("Neo4j schema (composite constraints) applied")
 
     def _require_driver(self) -> AsyncDriver:
         """H-8: writes/reads that need Neo4j must not silently no-op."""

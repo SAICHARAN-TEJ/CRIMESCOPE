@@ -7,6 +7,8 @@ x-backend: &backend
   build: ./backend
   image: crimescope-backend
   env_file: .env
+  environment:
+    DATABASE_URL: "${DATABASE_URL:-postgresql+asyncpg://${POSTGRES_USER:-crimescope}:${POSTGRES_PASSWORD:-crimescope}@postgres:5432/${POSTGRES_DB:-crimescope}}"
   restart: unless-stopped
   security_opt: ["no-new-privileges:true"]
   cap_drop: [ALL]
@@ -106,7 +108,10 @@ services:
     security_opt: ["no-new-privileges:true"]
 
   minio:
-    image: minio/minio:RELEASE.2025-09-07T16-13-09Z-cpuv1
+    # MinIO withdrew its own images. This rebuild of the same server is kept patched.
+    image: cgr.dev/chainguard/minio:latest
+    user: "0"  # storage volumes made by the old image belong to root
+    cap_drop: [ALL]
     ports:
       - "9000:9000"
       - "127.0.0.1:9001:9001"
@@ -118,7 +123,11 @@ services:
     volumes:
       - minio_data:/data
     healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
+      test:
+        - CMD
+        - bash
+        - -c
+        - 'exec 3<>/dev/tcp/127.0.0.1/9000 && printf "GET /minio/health/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n" >&3 && read -r status <&3 && [[ $$status == *" 200 "* ]]'
       interval: 10s
       timeout: 5s
       retries: 5

@@ -228,15 +228,20 @@ def _jpeg(data: bytes) -> bytes:
         return buffer.getvalue()
 
 
-def _describe(jpeg: bytes) -> str:
-    content = [
+def vision_content(jpeg: bytes) -> list[dict]:
+    return [
         {"type": "text", "text": "Describe this evidence image."},
         {
             "type": "image_url",
             "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()},
         },
     ]
-    return asyncio.run(llm.chat(_VISION_PROMPT, content, model=get_settings().llm_vision_model))
+
+
+def _describe(jpeg: bytes) -> str:
+    return asyncio.run(
+        llm.chat(_VISION_PROMPT, vision_content(jpeg), model=get_settings().llm_vision_model)
+    )
 
 
 def _image(path: Path, name: str, step: Step, out: Extracted) -> None:

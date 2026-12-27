@@ -145,6 +145,9 @@ class FakeAsyncDriver:
     def session(self, **kwargs):
         return FakeAsyncSession(self)
 
+    async def execute_query(self, cypher, **params):
+        return await self.session().run(cypher, **params)
+
 
 def _connected_driver(scripted=None) -> Neo4jDriver:
     drv = Neo4jDriver()

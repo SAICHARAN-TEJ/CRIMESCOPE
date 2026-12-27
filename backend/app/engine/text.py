@@ -10,6 +10,8 @@ from __future__ import annotations
 import re
 import unicodedata
 
+from app.core.config import get_settings
+
 CHUNK_CHARS = 5000
 CHUNK_OVERLAP = 300
 
@@ -60,6 +62,11 @@ def fence(chunks: list[str]) -> str:
     return "<evidence>\n" + re.sub(r"</?evidence>", "", joined, flags=re.IGNORECASE) + "\n</evidence>"
 
 
+def plain(answer: str) -> str:
+    """An AI answer without Markdown headings and bold, which the page shows as typed."""
+    return re.sub(r"^#{1,6} +|\*\*", "", answer, flags=re.MULTILINE).strip()
+
+
 def normalise(text: str) -> str:
     """Comparable form: same case, spacing, quote marks and dashes."""
     text = unicodedata.normalize("NFKC", text).translate(_TRANSLATE).casefold()
@@ -88,6 +95,7 @@ def pack(chunks: list[str], max_chars: int) -> list[list[str]]:
 
 def select(chunks: list[str], question: str, budget: int) -> list[str]:
     """The chunks that best match the question, in original order, within budget."""
+    budget = min(budget, get_settings().llm_max_input_chars)
     if sum(map(len, chunks)) <= budget:
         return chunks
     terms = set(_WORD_RE.findall(normalise(question)))

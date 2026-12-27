@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from app.engine import llm
@@ -11,7 +13,16 @@ from app.engine.agents.report import ReportAgent
 from app.engine.agents.scenario import ScenarioAgent, verdict_of
 from app.engine.agents.verify import Corpus, VerifyAgent, check
 from app.engine.supervisor import Supervisor
-from app.engine.text import body, chunk_text, clean_text, fence, normalise_name, select, source_of
+from app.engine.text import (
+    body,
+    chunk_text,
+    clean_text,
+    fence,
+    normalise_name,
+    plain,
+    select,
+    source_of,
+)
 from app.schemas.events import AgentResult, AgentType, JobStatus, ScenarioEvaluation
 
 
@@ -48,6 +59,12 @@ def test_names_differ_unless_only_case_spacing_or_title_differs():
     assert normalise_name("Dr. John  SMITH") == normalise_name("john smith")
     assert normalise_name("John Smith") != normalise_name("Joan Smith")
     assert normalise_name("ABC 123") != normalise_name("ABC 124")
+
+
+def test_answers_lose_markdown_but_keep_their_words():
+    assert plain("## The conflict\n\n**Hale** left at 9:30.\n- Lee: case #4") == (
+        "The conflict\n\nHale left at 9:30.\n- Lee: case #4"
+    )
 
 
 def test_select_prefers_matching_chunks_and_keeps_order():
@@ -348,3 +365,29 @@ async def test_model_client_retries_rate_limits_and_strips_fences(monkeypatch):
         return response
     monkeypatch.setattr(httpx.AsyncClient, "post", post)
     assert await llm.chat_json("s", "u", model="m") == {"a": 1}
+
+
+@pytest.mark.asyncio
+async def test_a_model_that_only_sends_filler_is_given_up_on(monkeypatch):
+    async def drip(reader, writer):
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n")
+        try:
+            while True:
+                writer.write(b" ")
+                await writer.drain()
+                await asyncio.sleep(0.02)
+        except ConnectionError:
+            writer.close()
+
+    server = await asyncio.start_server(drip, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    settings = llm.get_settings().model_copy(
+        update={"llm_base_url": f"http://127.0.0.1:{port}", "openrouter_api_key": "test"}
+    )
+    monkeypatch.setattr(llm, "get_settings", lambda: settings)
+    monkeypatch.setattr(llm, "_ATTEMPTS", 1)
+    try:
+        with pytest.raises(llm.LLMError):
+            await asyncio.wait_for(llm.chat("s", "u", model="m", timeout=0.3), 5)
+    finally:
+        server.close()
