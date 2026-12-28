@@ -45,6 +45,9 @@ jobs:
       - uses: actions/checkout@v4
       - run: for f in scripts/*.sh; do bash -n "$f" || exit 1; done
       - name: Server settings are complete
-        run: scripts/install.sh --address test.example --admin first.person --ai local --prepare && docker compose config --quiet && docker compose config | grep "NEO4J_URI: bolt://neo4j:7687"
+        run: |
+          scripts/install.sh --address test.example --admin first.person --ai local --prepare
+          docker compose config --quiet
+          docker compose config | grep "NEO4J_URI: bolt://neo4j:7687"
       - run: cp .env.example .env && docker compose config --quiet
       - run: docker compose build
