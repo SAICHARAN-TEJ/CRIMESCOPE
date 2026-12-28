@@ -18,6 +18,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.11", cache: pip, cache-dependency-path: backend/pyproject.toml }
+      - run: pip install -U setuptools  # the one on the runner has known holes
       - run: pip install -c constraints.txt -e ".[dev]"
       - run: ruff check .
       - run: pytest -q
