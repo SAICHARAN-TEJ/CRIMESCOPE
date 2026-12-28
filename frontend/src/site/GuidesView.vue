@@ -10,7 +10,7 @@ import { GUIDES } from './pages'
     </section>
     <ul class="rows list">
       <li v-for="g in GUIDES" :key="g.path"><h2><router-link :to="g.path">{{ g.heading }}</router-link></h2><p>{{ g.description }}</p></li>
-      <li><h2><router-link to="/timeline-maker">Free case timeline maker</router-link></h2><p>Paste statements and logs, get one timeline with the source of every line. Works without an internet connection.</p></li>
+      <li><h2><router-link to="/timeline-maker">Free legal timeline maker</router-link></h2><p>Paste statements and logs, get one timeline with the source of every line. Works without an internet connection.</p></li>
     </ul>
   </div>
 </template>

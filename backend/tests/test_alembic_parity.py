@@ -1,5 +1,5 @@
 """
-CrimeScope — Alembic ⇄ ORM parity test (§25).
+Markedline — Alembic ⇄ ORM parity test (§25).
 
 The migrations are Postgres-dialect (JSONB, `'[]'::jsonb`, now()) and
 cannot execute against SQLite, so parity is enforced statically: this

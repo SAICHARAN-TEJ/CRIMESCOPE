@@ -1,5 +1,5 @@
 """
-CrimeScope — Pydantic Event & API Models.
+Markedline — Pydantic Event & API Models.
 
 All WebSocket events, API requests/responses, and internal DTOs.
 Strictly typed for OpenAPI generation and runtime validation.

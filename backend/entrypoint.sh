@@ -1,5 +1,5 @@
 #!/bin/bash
-# CrimeScope API container entrypoint (master plan §24).
+# Markedline API container entrypoint (master plan §24).
 #
 # Role selection:
 #   - services that pass a custom command (celery worker/beat) run that

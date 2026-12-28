@@ -1,7 +1,7 @@
 import { defineConfig, devices } from '@playwright/test';
 
 /**
- * CrimeScope frontend e2e config.
+ * Markedline frontend e2e config.
  * - Spins up `vite dev` automatically unless PLAYWRIGHT_BASE_URL points at
  *   an already-running server (CI or local `vite preview`).
  * - The /app login spec is credential-driven via ADMIN_USERNAME /

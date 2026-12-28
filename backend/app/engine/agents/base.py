@@ -1,5 +1,5 @@
 """
-CrimeScope — shared behaviour of all agents.
+Markedline — shared behaviour of all agents.
 
 Input and output checks, retry with backoff, a circuit breaker, progress events and
 a dead-letter list for agents that failed for good.
@@ -211,7 +211,7 @@ async def _push_to_dead_letter(job_id: str, agent_name: str, error: str) -> None
 
 class BaseAgent(ABC):
     """
-    Abstract base for all CrimeScope agents.
+    Abstract base for all Markedline agents.
 
     Subclasses implement:
       - _execute() — domain logic

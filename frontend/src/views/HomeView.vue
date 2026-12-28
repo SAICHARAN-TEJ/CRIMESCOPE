@@ -9,7 +9,7 @@ import Statements from '@/site/Statements.vue'
   <div class="wrap">
     <section class="lead">
       <h1>See where the accounts differ, down to the line</h1>
-      <p>{{ BRAND }} reads the statements, scans, photos and video of a case. It finds what does not match, builds the timeline, and shows the line behind every finding. It runs on your own server.</p>
+      <p>{{ BRAND }} is evidence analysis software for your own server. It reads the statements, scans, photos and video of a case, finds what does not match, builds the timeline, and shows the line behind every finding.</p>
       <div class="go">
         <router-link to="/demo" class="btn primary large">Open the demo case</router-link>
         <router-link to="/timeline-maker" class="btn large">Make a timeline for free</router-link>

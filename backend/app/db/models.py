@@ -1,5 +1,5 @@
 """
-CrimeScope — SQLAlchemy ORM models for structured metadata.
+Markedline — SQLAlchemy ORM models for structured metadata.
 
 Mirrors the Postgres schema:
   jobs -> scenarios -> conversations -> messages

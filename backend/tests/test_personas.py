@@ -1,5 +1,5 @@
 """
-CrimeScope — Tests for persona materialization (Step 7) and persona chat.
+Markedline — Tests for persona materialization (Step 7) and persona chat.
 
 Covers:
   - GraphPersonaAgent grounding: refuses to invent facts outside its record

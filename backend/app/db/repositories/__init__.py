@@ -1,4 +1,4 @@
-"""CrimeScope — repository layer."""
+"""Markedline — repository layer."""
 
 from app.db.repositories import (
     activity,

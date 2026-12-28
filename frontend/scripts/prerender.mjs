@@ -1,6 +1,6 @@
-/** Writes each public page as finished HTML, plus sitemap.xml and robots.txt. Runs after both vite builds. */
+/** Writes each public page as finished HTML, plus sitemap.xml, robots.txt, llms.txt and the settings for Cloudflare Pages. Runs after both vite builds. */
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { GUIDES, headOf, PAGES, render, SITE_URL } from '../dist-server/entry-server.js'
+import { BRAND, GUIDES, headOf, PAGES, render, SITE_URL } from '../dist-server/entry-server.js'
 
 const manifest = JSON.parse(await readFile('dist/.vite/ssr-manifest.json', 'utf8'))
 const shell = await readFile('dist/index.html', 'utf8')
@@ -40,6 +40,22 @@ ${PAGES.map((p) => `  <url><loc>${SITE_URL}${p.path}</loc>${changed(p.path)}</ur
 </urlset>
 `)
 await writeFile('dist/robots.txt', `User-agent: *\nAllow: /\n\nSitemap: ${SITE_URL}/sitemap.xml\n`)
+// A plain list of the pages for AI tools that look for one. Search engines do not need it.
+await writeFile('dist/llms.txt', `# ${BRAND}\n\n> ${PAGES[0].description}\n\n## Pages\n\n${PAGES.map((p) => `- [${p.title}](${SITE_URL}${p.path}): ${p.description}`).join('\n')}\n`)
+// The website needs no server, so the browser may only talk to this address.
+await writeFile('dist/_headers', `/*
+  Content-Security-Policy: default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+  Permissions-Policy: camera=(), microphone=(), geolocation=()
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+`)
+await writeFile('dist/_redirects', `/demo /shell 200
+/demo/* /shell 200
+/app /install 302
+/app/* /install 302
+`)
 await rm('dist-server', { recursive: true })
 await rm('dist/.vite', { recursive: true })
 console.log(`${PAGES.length} pages written`)

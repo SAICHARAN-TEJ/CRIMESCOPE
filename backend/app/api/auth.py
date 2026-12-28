@@ -1,5 +1,5 @@
 """
-CrimeScope — sign in, sign up, sign out, forgotten passwords. See docs/SECURITY.md.
+Markedline — sign in, sign up, sign out, forgotten passwords. See docs/SECURITY.md.
 
 A password alone opens nothing: it earns a ticket for the second step, or for setting one
 up. Only _finish starts a session.

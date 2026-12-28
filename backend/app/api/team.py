@@ -1,4 +1,4 @@
-"""CrimeScope — people, plan and activity log. For administrators."""
+"""Markedline — people, plan and activity log. For administrators."""
 
 from __future__ import annotations
 

@@ -1,8 +1,8 @@
 /** The public pages: address, title, description and structured data. Used by the router and the prerender step. */
 import { BRAND, SOURCE_URL } from '@/brand'
-import { FAQ, PLANS } from './plans'
+import { FAQ, PLANS, PRICE_PER_PERSON } from './plans'
 
-export const SITE_URL = (import.meta.env.VITE_SITE_URL || 'https://crimescope-beta.vercel.app').replace(/\/+$/, '')
+export const SITE_URL = (import.meta.env.VITE_SITE_URL || 'https://markedline.pages.dev').replace(/\/+$/, '')
 
 export interface Page { path: string; title: string; description: string; data?: object[] }
 
@@ -11,8 +11,14 @@ export const GUIDES = [
   {
     path: '/guides/ai-attorney-client-privilege', changed: '2026-12-28',
     heading: 'Does using AI waive attorney-client privilege?',
-    title: 'Does using AI waive attorney-client privilege?',
-    description: 'What United States v. Heppner decided in February 2026, what it left open, what ABA Opinion 512 asks for, and five questions before you use AI on a case.',
+    title: 'United States v. Heppner: does AI waive privilege?',
+    description: 'What Heppner decided in February 2026, why Warner and Morgan went the other way, what ABA Opinion 512 asks for, and five questions before you use AI.',
+  },
+  {
+    path: '/guides/prior-inconsistent-statement', changed: '2026-12-28',
+    heading: 'How to impeach a witness with a prior inconsistent statement',
+    title: 'How to impeach a witness: prior inconsistent statements',
+    description: 'Three steps with an example, what Rule 613(b) asks for, and what changed on 1 December 2026: earlier statements no longer need an oath to count as proof.',
   },
   {
     path: '/guides/compare-witness-statements', changed: '2026-12-28',
@@ -23,11 +29,12 @@ export const GUIDES = [
   {
     path: '/guides/case-chronology', changed: '2026-12-28',
     heading: 'How to build a case chronology',
-    title: 'How to build a case chronology, with an example',
-    description: 'The five columns, six rules that make a chronology hold up, an example, and when a spreadsheet is enough.',
+    title: 'How to build a case chronology, with a free template',
+    description: 'A free template for Excel, the five columns you need, six rules that make a chronology hold up, an example, and when a spreadsheet is enough.',
   },
 ]
 
+const maker = { '@type': 'Organization', '@id': `${SITE_URL}/#maker`, name: BRAND, url: `${SITE_URL}/`, logo: `${SITE_URL}/logo.png`, sameAs: [SOURCE_URL] }
 const software = {
   '@context': 'https://schema.org',
   '@type': 'SoftwareApplication',
@@ -36,13 +43,14 @@ const software = {
   operatingSystem: 'Linux, Windows, macOS (Docker)',
   description: 'Evidence analysis software that runs on your own server, finds where accounts differ and shows the line behind every finding.',
   url: `${SITE_URL}/`,
+  image: `${SITE_URL}/og.png`,
+  publisher: maker,
   license: `${SOURCE_URL}/blob/main/LICENSE`,
   offers: PLANS.filter((p) => p.yearly !== undefined).map((p) => ({
     '@type': 'Offer', name: p.name, price: p.yearly, priceCurrency: 'USD', url: `${SITE_URL}/pricing`,
     description: p.priceNote,
   })),
 }
-const maker = { '@type': 'Organization', name: BRAND, url: `${SITE_URL}/` }
 const crumbs = (...steps: [string, string][]) => ({
   '@context': 'https://schema.org',
   '@type': 'BreadcrumbList',
@@ -69,7 +77,7 @@ export const PAGES: Page[] = [
   },
   {
     path: '/pricing',
-    title: `Pricing | ${BRAND}`,
+    title: `Pricing: free for 3 people, then $${PRICE_PER_PERSON} each | ${BRAND}`,
     description: 'Free for up to 3 people. Team and Enterprise add shared cases, Word reports, an activity log and offline installation. Always on your own servers.',
     data: [software, faq],
   },
@@ -95,10 +103,10 @@ export const PAGES: Page[] = [
   },
   {
     path: '/timeline-maker',
-    title: 'Free legal timeline maker, no upload',
+    title: 'Free legal timeline software, no upload or sign-up',
     description: 'Paste statements and logs and get one case timeline with the source of every line. Runs in your browser, sends nothing, saves for Excel or Word.',
     data: [{
-      '@context': 'https://schema.org', '@type': 'WebApplication', name: 'Case timeline maker', url: `${SITE_URL}/timeline-maker`,
+      '@context': 'https://schema.org', '@type': 'WebApplication', name: 'Legal timeline maker', url: `${SITE_URL}/timeline-maker`,
       applicationCategory: 'BusinessApplication', operatingSystem: 'Any browser', publisher: maker,
       offers: { '@type': 'Offer', price: 0, priceCurrency: 'USD' },
     }],
@@ -106,12 +114,12 @@ export const PAGES: Page[] = [
   {
     path: '/guides',
     title: `Guides for people who work with evidence | ${BRAND}`,
-    description: 'How to compare witness statements, build a case chronology, and use AI without giving up confidentiality.',
+    description: 'How to compare witness statements, impeach with an earlier statement, build a case chronology, and use AI without giving up confidentiality.',
   },
   ...GUIDES.map((g) => ({
     path: g.path, title: g.title, description: g.description,
     data: [
-      { '@context': 'https://schema.org', '@type': 'Article', headline: g.heading, description: g.description, dateModified: g.changed,
+      { '@context': 'https://schema.org', '@type': 'Article', headline: g.heading, description: g.description, datePublished: '2026-12-28', dateModified: g.changed,
         image: `${SITE_URL}/og.png`, author: maker, publisher: maker, mainEntityOfPage: SITE_URL + g.path },
       crumbs(['Guides', '/guides'], [g.heading, g.path]),
     ],
@@ -142,7 +150,7 @@ export function headOf(page: Page): string {
     `<title>${esc(page.title)}</title>`,
     `<meta name="description" content="${esc(page.description)}" />`,
     `<link rel="canonical" href="${url}" />`,
-    `<meta property="og:type" content="website" />`,
+    `<meta property="og:type" content="${GUIDES.some((g) => g.path === page.path) ? 'article' : 'website'}" />`,
     `<meta property="og:site_name" content="${BRAND}" />`,
     `<meta property="og:title" content="${esc(page.title)}" />`,
     `<meta property="og:description" content="${esc(page.description)}" />`,

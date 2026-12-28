@@ -1,4 +1,4 @@
-"""CrimeScope — one's own account: ways to sign in, devices, e-mail address."""
+"""Markedline — one's own account: ways to sign in, devices, e-mail address."""
 
 from __future__ import annotations
 

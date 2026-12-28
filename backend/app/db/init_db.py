@@ -1,5 +1,5 @@
 """
-CrimeScope — Idempotent admin seed (v4.4 §24/§25).
+Markedline — Idempotent admin seed (v4.4 §24/§25).
 
 Schema ownership lives with Alembic (`alembic upgrade head`, run by
 entrypoint.sh BEFORE this module). This script only seeds the bootstrap
@@ -76,4 +76,4 @@ async def init_db() -> None:
 
 if __name__ == "__main__":
     asyncio.run(init_db())
-    logger.info("CrimeScope DB seed complete")
+    logger.info("Markedline DB seed complete")

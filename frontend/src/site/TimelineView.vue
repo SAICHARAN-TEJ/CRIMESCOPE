@@ -38,7 +38,7 @@ const day = (d: string) => (d ? new Date(d + 'T00:00Z').toLocaleDateString('en-G
 <template>
   <div class="wrap">
     <section class="lead">
-      <h1>Free case timeline maker</h1>
+      <h1>Free legal timeline maker</h1>
       <p>Paste statements, notes or logs. Every sentence with a time goes into one timeline, with its source and line. Your text stays in this browser: turn off your internet connection and it still works.</p>
     </section>
 
@@ -77,6 +77,12 @@ const day = (d: string) => (d ? new Date(d + 'T00:00Z').toLocaleDateString('en-G
 
     <section class="part">
       <div class="text">
+        <h2>How to make a legal timeline</h2>
+        <ol class="nums">
+          <li>Paste each statement, log or note as its own source, and name it. The name appears beside every line.</li>
+          <li>Go through the lines marked “Morning or evening?” and settle them. “Half past nine” can be either.</li>
+          <li>Save it for Excel, delete what does not matter, and add page numbers. Our <router-link to="/guides/case-chronology">free chronology template</router-link> has the columns lawyers use.</li>
+        </ol>
         <h2>What it does not do</h2>
         <p>It finds times by simple rules, not by AI. It misses “just before dinner”, does not read PDF files or photos, and does not notice when two people contradict each other.</p>
         <p>{{ BRAND }} does those things, on your own server. <router-link to="/demo">See it in the demo case</router-link>, or read <router-link to="/guides/case-chronology">how to build a chronology that holds up</router-link>.</p>

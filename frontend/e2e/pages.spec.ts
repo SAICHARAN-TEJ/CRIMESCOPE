@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 
 const PAGES = ['/', '/test-results', '/pricing', '/security', '/law-firms', '/investigators', '/insurance', '/timeline-maker', '/guides',
-  '/guides/ai-attorney-client-privilege', '/guides/compare-witness-statements', '/guides/case-chronology', '/install', '/privacy']
+  '/guides/ai-attorney-client-privilege', '/guides/compare-witness-statements', '/guides/case-chronology', '/guides/prior-inconsistent-statement', '/install', '/privacy']
 
 test('every public page has its own title, one main heading, and fits a phone', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 740 })
@@ -67,4 +67,11 @@ test('times and dates are understood the way people write them', async ({ page }
     if (time) await expect(page.locator('.out .time'), text).toHaveText(time)
     else await expect(page.locator('.out .time'), text).toHaveCount(0)
   }
+})
+
+test('without a PayPal link, the pricing page offers contact instead of a dead button', async ({ page }) => {
+  test.skip(!!process.env.VITE_PAYPAL_LINK, 'this build takes payments')
+  await page.goto('/pricing')
+  await expect(page.getByRole('link', { name: 'Ask for a licence' })).toHaveAttribute('href', /^(mailto:|https:\/\/github\.com\/)/)
+  await expect(page.getByText('PayPal')).toHaveCount(0)
 })

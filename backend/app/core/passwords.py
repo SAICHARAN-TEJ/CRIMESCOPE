@@ -1,4 +1,4 @@
-"""CrimeScope — passwords: which are allowed, how they are stored and checked."""
+"""Markedline — passwords: which are allowed, how they are stored and checked."""
 
 from __future__ import annotations
 

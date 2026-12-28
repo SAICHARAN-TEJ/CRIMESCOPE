@@ -1,4 +1,4 @@
-"""CrimeScope — e-mail. Sent after the answer, so its time does not show who has an account."""
+"""Markedline — e-mail. Sent after the answer, so its time does not show who has an account."""
 
 from __future__ import annotations
 

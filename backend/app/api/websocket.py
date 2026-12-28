@@ -1,5 +1,5 @@
 """
-CrimeScope — live progress.
+Markedline — live progress.
 
   1. The browser connects and sends {"type": "auth", "token": ..., "after": id}.
      The token is never part of the address, so it cannot end up in access logs.

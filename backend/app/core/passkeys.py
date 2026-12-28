@@ -1,4 +1,4 @@
-"""CrimeScope — passkeys (WebAuthn). The device checks the person, and the site's address."""
+"""Markedline — passkeys (WebAuthn). The device checks the person, and the site's address."""
 
 from __future__ import annotations
 

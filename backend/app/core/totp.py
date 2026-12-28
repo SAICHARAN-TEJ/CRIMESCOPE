@@ -1,4 +1,4 @@
-"""CrimeScope — codes of authenticator apps (RFC 6238: SHA-1, 6 digits, 30 seconds)."""
+"""Markedline — codes of authenticator apps (RFC 6238: SHA-1, 6 digits, 30 seconds)."""
 
 from __future__ import annotations
 

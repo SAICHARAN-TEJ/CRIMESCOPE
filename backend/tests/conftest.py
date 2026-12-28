@@ -1,5 +1,5 @@
 """
-CrimeScope — pytest configuration.
+Markedline — pytest configuration.
 
 Points DATABASE_URL at a transient SQLite file so the repository layer /
 API tests run without Docker infra. Postgres is exercised by the compose

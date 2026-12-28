@@ -1,4 +1,4 @@
-"""CrimeScope — a case report as a Word file."""
+"""Markedline — a case report as a Word file."""
 
 from __future__ import annotations
 

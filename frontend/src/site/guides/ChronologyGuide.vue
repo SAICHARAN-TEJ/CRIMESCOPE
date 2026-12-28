@@ -18,6 +18,8 @@ import GuideFrame from './GuideFrame.vue'
       </table>
     </div>
 
+    <p><a href="/case-chronology-template.csv" download>Download this table as a free template</a>. It opens in Excel, Google Sheets and LibreOffice, and from there you can paste it into Word. It has two more columns: whether the time is certain, and what is still open.</p>
+
     <h2>Rules that make it hold up</h2>
     <ol class="nums">
       <li><strong>One event, one row.</strong> If two people describe the same event, make two rows. You will want to see that they differ.</li>

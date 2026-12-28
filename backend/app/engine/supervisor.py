@@ -1,5 +1,5 @@
 """
-CrimeScope — runs one case through its stages.
+Markedline — runs one case through its stages.
 
   ingest → triage → extract → understand → connect → challenge → verify → report
 

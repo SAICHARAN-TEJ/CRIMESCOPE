@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs CrimeScope on a Linux server with Docker.
+# Installs Markedline on a Linux server with Docker.
 #
 #   scripts/install.sh --address evidence.example.com --admin ana.berger --ai local
 #   scripts/install.sh --address 10.0.0.5 --admin ana.berger --ai cloud --ai-key-file key.txt

@@ -1,5 +1,5 @@
 """
-CrimeScope — Observable Investigation event acceptance tests (contract §2-4).
+Markedline — Observable Investigation event acceptance tests (contract §2-4).
 
 Covers the three new event types added by docs/OBSERVABLE_CONTRACT.md:
   2-A  payload model validation (StageUpdateData / ActivityData /

@@ -1,5 +1,5 @@
 """
-CrimeScope — entity extraction.
+Markedline — entity extraction.
 
 Reads every chunk of evidence. Each entity must carry an exact quote, which the
 verification stage later looks up in the evidence.

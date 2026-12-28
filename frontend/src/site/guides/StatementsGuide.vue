@@ -38,7 +38,9 @@ import GuideFrame from './GuideFrame.vue'
     <p>A difference does not tell you who is wrong. Both may be honest. Turn it into a question for the next interview: “You said you did not go back. How sure are you of the time you left?”</p>
     <p>Look for something that does not depend on memory: a log, a receipt, a camera, a phone record. Check its clock first.</p>
 
-    <h2>Mistakes we see often</h2>
+    <p>If the case goes to trial, read <router-link to="/guides/prior-inconsistent-statement">how to impeach a witness with an earlier statement</router-link>.</p>
+
+    <h2>Common mistakes</h2>
     <ul class="dots">
       <li>Joining people or number plates that look alike. KTW 191 is not KTW 192.</li>
       <li>Treating a transcript as the recording. Listen to the passage that matters.</li>

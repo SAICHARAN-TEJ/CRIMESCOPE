@@ -1,4 +1,4 @@
-"""CrimeScope — keys and encryption for account data. Every purpose has its own key."""
+"""Markedline — keys and encryption for account data. Every purpose has its own key."""
 
 from __future__ import annotations
 

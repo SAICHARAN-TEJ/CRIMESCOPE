@@ -20,6 +20,7 @@ const site: RouteRecordRaw[] = import.meta.env.VITE_SITE === 'off'
         { path: 'timeline-maker', component: () => import('@/site/TimelineView.vue') },
         { path: 'guides', component: () => import('@/site/GuidesView.vue') },
         { path: 'guides/ai-attorney-client-privilege', component: () => import('@/site/guides/PrivilegeGuide.vue') },
+        { path: 'guides/prior-inconsistent-statement', component: () => import('@/site/guides/ImpeachmentGuide.vue') },
         { path: 'guides/compare-witness-statements', component: () => import('@/site/guides/StatementsGuide.vue') },
         { path: 'guides/case-chronology', component: () => import('@/site/guides/ChronologyGuide.vue') },
         { path: 'privacy', component: () => import('@/site/PrivacyView.vue') },

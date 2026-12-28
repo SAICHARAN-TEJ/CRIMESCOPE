@@ -1,4 +1,4 @@
-/** Talks to the CrimeScope API. The access token lives in memory only. */
+/** Talks to the Markedline API. The access token lives in memory only. */
 import { ref } from 'vue'
 import { API_BASE_URL } from '@/config'
 import { watchCase } from '@/live'

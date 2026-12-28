@@ -1,5 +1,5 @@
 """
-CrimeScope — verification.
+Markedline — verification.
 
 1. Code, not a model, checks that each quote really appears in the evidence.
    A missing quote is reported as not found, never assumed to be fine.

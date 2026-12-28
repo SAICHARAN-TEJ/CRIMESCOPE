@@ -47,6 +47,7 @@ watch(() => route.path, () => { open.value = false })
           <router-link to="/timeline-maker">Timeline maker</router-link>
           <router-link to="/guides/compare-witness-statements">Comparing statements</router-link>
           <router-link to="/guides/case-chronology">Case chronology</router-link>
+          <router-link to="/guides/prior-inconsistent-statement">Impeaching a witness</router-link>
           <router-link to="/guides/ai-attorney-client-privilege">AI and privilege</router-link>
         </div>
         <div>

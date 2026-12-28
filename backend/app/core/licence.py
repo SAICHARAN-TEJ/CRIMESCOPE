@@ -1,5 +1,5 @@
 """
-CrimeScope — the customer's licence.
+Markedline — the customer's licence.
 
 A licence is a signed text the customer puts in LICENCE_KEY. It is checked here, on the
 customer's server, with the public key in licence.pub. Nothing is sent anywhere.

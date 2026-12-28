@@ -3,10 +3,11 @@ import { createPinia } from 'pinia'
 import { createSSRApp } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import App from './App.vue'
+import { BRAND } from './brand'
 import { makeRouter } from './router'
 import { GUIDES, headOf, PAGES, SITE_URL } from './site/pages'
 
-export { GUIDES, PAGES, SITE_URL, headOf }
+export { BRAND, GUIDES, PAGES, SITE_URL, headOf }
 
 export async function render(path: string) {
   const router = makeRouter()

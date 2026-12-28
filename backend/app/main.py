@@ -1,4 +1,4 @@
-"""CrimeScope — API entry point. Start: uvicorn app.main:app"""
+"""Markedline — API entry point. Start: uvicorn app.main:app"""
 
 from __future__ import annotations
 
@@ -59,7 +59,7 @@ async def lifespan(_: FastAPI):
     await asyncio.to_thread(get_minio().connect)
     db_dlq.start_dlq_worker()
     maintenance = asyncio.create_task(_maintenance())
-    logger.info("CrimeScope API %s ready", VERSION)
+    logger.info("Markedline API %s ready", VERSION)
     yield
     maintenance.cancel()
     with contextlib.suppress(asyncio.CancelledError):
@@ -71,7 +71,7 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(
-    title="CrimeScope API",
+    title="Markedline API",
     version=VERSION,
     lifespan=lifespan,
     # The interactive docs are a development tool.

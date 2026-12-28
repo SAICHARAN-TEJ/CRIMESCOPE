@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { BRAND, contactLink } from '@/brand'
+import { BRAND, contactLink, PAYPAL_LINK } from '@/brand'
 import { COMPARE, FAQ, PLANS, PRICE_PER_PERSON, TEAM_MIN } from './plans'
 
 const people = ref(5)
@@ -22,6 +22,7 @@ const yearly = computed(() => (count.value * PRICE_PER_PERSON * 12).toLocaleStri
         <p class="soft">{{ p.priceNote }}</p>
         <p>{{ p.text }}</p>
         <router-link v-if="p.id === 'community'" to="/install" class="btn">Install it</router-link>
+        <a v-else-if="p.id === 'team' && PAYPAL_LINK" class="btn primary" :href="PAYPAL_LINK">Pay with PayPal</a>
         <a v-else class="btn" :class="{ primary: p.id === 'team' }" :href="contactLink(`${BRAND} ${p.name} licence`)">{{ p.id === 'team' ? 'Ask for a licence' : 'Talk to us' }}</a>
       </div>
     </section>
@@ -30,6 +31,7 @@ const yearly = computed(() => (count.value * PRICE_PER_PERSON * 12).toLocaleStri
       <label for="people">Team for</label>
       <input id="people" v-model="people" class="input num" type="number" :min="TEAM_MIN" max="500" inputmode="numeric" />
       <output for="people">people is <strong class="num">${{ yearly }}</strong> a year</output>
+      <p v-if="PAYPAL_LINK" class="small soft">On PayPal, enter {{ count }} as the quantity. You can pay with a card. We make your licence by hand and send it to the e-mail address you use there.</p>
     </section>
 
     <section class="compare">
@@ -64,6 +66,7 @@ const yearly = computed(() => (count.value * PRICE_PER_PERSON * 12).toLocaleStri
 .plan .btn { width: fit-content; margin-top: 0.75rem; }
 .sum { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; padding-block: 2rem; font-size: 1.3125rem; }
 .sum .input { width: 6rem; font-size: 1.3125rem; }
+.sum p { flex-basis: 100%; max-width: 41rem; }
 .compare { padding-block: clamp(2rem, 6vh, 4rem); border-top: 1px solid var(--line); }
 .scroll { margin-top: 1.75rem; overflow-x: auto; }
 table { width: 100%; min-width: 40rem; border-collapse: collapse; }

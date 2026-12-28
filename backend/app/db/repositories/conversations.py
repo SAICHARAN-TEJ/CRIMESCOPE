@@ -1,5 +1,5 @@
 """
-CrimeScope — Conversation/message repository (v4.4).
+Markedline — Conversation/message repository (v4.4).
 
   H-22  ensure() rejects job-binding mismatches (ValueError) — a chat
         conversation can never silently re-bind to a different job.

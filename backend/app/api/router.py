@@ -1,5 +1,5 @@
 """
-CrimeScope — cases API.
+Markedline — cases API.
 
 Every case belongs to one person, who can share it with colleagues. Any other case
 answers 404, the same as a case that does not exist.

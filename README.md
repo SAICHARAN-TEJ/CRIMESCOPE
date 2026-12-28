@@ -1,8 +1,8 @@
-# CrimeScope
+# Markedline
 
-CrimeScope reads the evidence of a case (PDF, Word, text, photos, video), connects people, places and events, and shows the exact words behind every finding.
+Markedline reads the evidence of a case (PDF, Word, text, photos, video), connects people, places and events, and shows the exact words behind every finding.
 
-**Demo:** https://crimescope-beta.vercel.app/demo plays an invented case in the browser. The real app needs the backend below.
+**Demo:** https://markedline.pages.dev/demo plays an invented case in the browser. The real app needs the backend below.
 
 ## What happens to a case
 

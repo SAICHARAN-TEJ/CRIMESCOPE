@@ -1,5 +1,5 @@
 """
-CrimeScope — Async Neo4j Driver with Job-Scoped, Idempotent MERGE Operations.
+Markedline — Async Neo4j Driver with Job-Scoped, Idempotent MERGE Operations.
 
 v4.4 hardening (master plan §8, §17):
   - Composite node keys: every node is keyed by (job_id, id) — cross-job

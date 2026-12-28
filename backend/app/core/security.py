@@ -1,5 +1,5 @@
 """
-CrimeScope — access tokens, origins and rate limits. See docs/SECURITY.md.
+Markedline — access tokens, origins and rate limits. See docs/SECURITY.md.
 """
 
 from __future__ import annotations

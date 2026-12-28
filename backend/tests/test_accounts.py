@@ -205,7 +205,7 @@ def test_sign_up_can_be_off_or_limited_to_a_company(web, monkeypatch):
     assert post(web, "/auth/signup", {"email": "a@firm.example"}).status_code == 403
 
 
-@pytest.mark.parametrize("password", ["short", "passwordpassword", "aaaaaaaaaaaaaaaa", "CrimeScope123", "1234567890123",
+@pytest.mark.parametrize("password", ["short", "passwordpassword", "aaaaaaaaaaaaaaaa", "Markedline123", "1234567890123",
                                       "password1234567", "!!Liverpool2026!!", "2026-dragon-2026"])
 def test_weak_and_leaked_passwords_are_refused(web, inbox, password):
     assert sign_up(web, inbox, person() + "@example.com", password=password).status_code == 422

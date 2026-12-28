@@ -1,5 +1,5 @@
 """
-CrimeScope — configuration, read from the environment (or .env).
+Markedline — configuration, read from the environment (or .env).
 
 Keep .env.example in step with this file.
 """
@@ -25,7 +25,7 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:3000,http://localhost:5173"
 
     # ── Product ────────────────────────────────────────────────────────
-    product_name: str = "CrimeScope"  # on exported reports
+    product_name: str = "Markedline"  # on exported reports
     licence_key: str = ""  # empty: the Community plan, see app.core.licence
 
     # Rows of one chain are written one after the other. More chains are faster, but the

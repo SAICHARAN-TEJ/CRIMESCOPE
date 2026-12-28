@@ -1,4 +1,4 @@
-"""CrimeScope — writes the agreed entities and relationships to Neo4j."""
+"""Markedline — writes the agreed entities and relationships to Neo4j."""
 
 from __future__ import annotations
 

@@ -1,5 +1,5 @@
 """
-CrimeScope — User repository (§2, v4.4 L6).
+Markedline — User repository (§2, v4.4 L6).
 
 Auth-critical: NO DLQ. Failures raise (WriteFailed, or IntegrityError for
 duplicate username) — login must never silently succeed against stale

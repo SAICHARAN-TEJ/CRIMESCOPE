@@ -1,5 +1,5 @@
 """
-CrimeScope — sessions.
+Markedline — sessions.
 
 A signed-in browser holds a short-lived access token in memory and an httpOnly cookie.
 The cookie is "<session id>.<secret>". The secret changes each time it is used. When an

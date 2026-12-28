@@ -1,5 +1,5 @@
 """
-CrimeScope — the activity log.
+Markedline — the activity log.
 
 Each row carries a SHA-256 seal over its own content and the seal before it, so a row
 that is changed or taken out later breaks the chain. Someone who controls the database

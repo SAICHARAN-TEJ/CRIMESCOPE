@@ -1,5 +1,5 @@
 """
-CrimeScope — things that work once: e-mail codes and tickets.
+Markedline — things that work once: e-mail codes and tickets.
 
 A code is short, for people to type. It belongs to one request, allows five tries and
 lasts ten minutes. A ticket is long, for the browser to carry from one step to the next.
