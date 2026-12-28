@@ -1,5 +1,5 @@
 """
-CrimeScope — the one place that talks to the AI model.
+Markedline — the one place that talks to the AI model.
 
 Retries what can recover (rate limits, server errors, timeouts). Everything else
 fails at once with a message an investigator can act on.

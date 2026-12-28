@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Runs one small case through a running CrimeScope stack. Standard library only.
+Runs one small case through a running Markedline stack. Standard library only.
 
     docker compose up -d --build --wait
     ADMIN_PASSWORD=... python scripts/smoke_test.py

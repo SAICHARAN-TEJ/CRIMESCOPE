@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test'
 
-/** Needs a running stack with ALLOW_SIGNUP=true and a free place in its plan. Turn on with E2E_STACK=1. */
+/** Needs a running stack. Add a person under "People", and pass the code of their link:
+ *  E2E_STACK=1 E2E_ACTIVATION=<what stands behind activate#> npx playwright test app */
 test.skip(!process.env.E2E_STACK, 'Set E2E_STACK=1 with a running stack')
 
 test('a person works through a whole case', async ({ page }) => {
@@ -10,10 +11,16 @@ test('a person works through a whole case', async ({ page }) => {
   page.on('console', (m) => m.type() === 'error' && !m.text().includes('401') && problems.push(m.text()))
 
   await page.goto('/app')
-  await page.getByRole('button', { name: 'Create an account' }).click()
-  await page.getByLabel('Username').fill('e2e' + Date.now().toString(36))
-  await page.getByLabel('Password').fill('river-stone-49x')
-  await page.getByRole('button', { name: 'Create account' }).click()
+  // An administrator makes the account. The device is Chrome's own software security key.
+  const devtools = await page.context().newCDPSession(page)
+  await devtools.send('WebAuthn.enable')
+  await devtools.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } })
+  await page.goto(`/activate#${process.env.E2E_ACTIVATION}`)
+  await page.getByLabel('New password').fill('four unrelated words here')
+  await page.getByRole('button', { name: 'Continue' }).click()
+  await page.getByRole('button', { name: /^Passkey/ }).click()
+  await page.getByLabel('I have stored them').check()
+  await page.getByRole('button', { name: 'Continue' }).click()
 
   await page.getByLabel('What do you want to find out?').fill('Who was at the pier?')
   await page.locator('input[type=file]').setInputFiles([
@@ -57,8 +64,8 @@ test('a person works through a whole case', async ({ page }) => {
   await page.getByRole('button', { name: 'Delete', exact: true }).click()
   await page.getByRole('button', { name: 'Delete case' }).click()
   await expect(page.getByRole('heading', { name: 'New case' })).toBeVisible({ timeout: 20_000 })
-  await page.getByRole('button', { name: /^e2e/ }).click()
-  await page.getByRole('button', { name: 'Sign out' }).click()
+  await page.goto('/account')
+  await page.getByRole('button', { name: 'Sign out', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
   await page.reload()
   await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible()

@@ -1,5 +1,5 @@
 """
-CrimeScope — Structured JSON Logger with Correlation IDs.
+Markedline — Structured JSON Logger with Correlation IDs.
 
 Every log line emits valid JSON with:
   - timestamp (ISO 8601)

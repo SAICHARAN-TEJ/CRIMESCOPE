@@ -1,5 +1,5 @@
 """
-CrimeScope — Tests for persona materialization (Step 7) and persona chat.
+Markedline — Tests for persona materialization (Step 7) and persona chat.
 
 Covers:
   - GraphPersonaAgent grounding: refuses to invent facts outside its record
@@ -90,12 +90,10 @@ class TestPersonaEndpoints:
         from fastapi.testclient import TestClient
 
         from app.main import app
+        from tests.test_api import token_for
 
         client = TestClient(app)
-        token = client.post(
-            "/api/v1/auth/token",
-            json={"username": "admin", "password": "crimescope"},
-        ).json()["access_token"]
+        token = token_for("admin")
         resp = client.post(
             "/api/v1/analysis/nope/personas",
             headers={"Authorization": f"Bearer {token}"},
@@ -106,12 +104,10 @@ class TestPersonaEndpoints:
         from fastapi.testclient import TestClient
 
         from app.main import app
+        from tests.test_api import token_for
 
         client = TestClient(app)
-        token = client.post(
-            "/api/v1/auth/token",
-            json={"username": "admin", "password": "crimescope"},
-        ).json()["access_token"]
+        token = token_for("admin")
         resp = client.post(
             "/api/v1/chat",
             json={"job_id": "nope", "message": "hi", "persona_id": "ghost"},

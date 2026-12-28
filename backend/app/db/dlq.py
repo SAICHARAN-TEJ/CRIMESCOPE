@@ -1,5 +1,5 @@
 """
-CrimeScope — Postgres write-failure DLQ + background retry worker (§10).
+Markedline — Postgres write-failure DLQ + background retry worker (§10).
 
 v4.4 rework. Guarantees:
   - Envelope preserved across requeues — attempts and next_attempt_at

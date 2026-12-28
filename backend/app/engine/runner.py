@@ -1,5 +1,5 @@
 """
-CrimeScope — runs a queued case or what-if question and saves the outcome.
+Markedline — runs a queued case or what-if question and saves the outcome.
 
 A case can be delivered twice (worker lost, broker timeout). A lock that expires
 when its worker dies lets exactly one run at a time, and shows which cases are alive.

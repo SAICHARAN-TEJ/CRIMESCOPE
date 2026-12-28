@@ -30,18 +30,21 @@ def upgrade() -> None:
     op.create_index("idx_case_shares_username", "case_shares", ["username"])
     op.create_table(
         "activity",
-        sa.Column("id", sa.Integer(), primary_key=True, autoincrement=True),
+        sa.Column("id", sa.BigInteger(), primary_key=True, autoincrement=True),
         sa.Column("at", sa.Text(), nullable=False),
         sa.Column("actor", sa.Text(), nullable=False),
         sa.Column("action", sa.Text(), nullable=False),
         sa.Column("target", sa.Text(), nullable=False, server_default=""),
         sa.Column("detail", sa.Text(), nullable=False, server_default=""),
         sa.Column("ip", sa.Text(), nullable=False, server_default=""),
+        sa.Column("chain", sa.Integer(), nullable=False),
         sa.Column("seal", sa.Text(), nullable=False),
     )
+    op.create_index("idx_activity_chain", "activity", ["chain", "id"])
 
 
 def downgrade() -> None:
+    op.drop_index("idx_activity_chain", table_name="activity")
     op.drop_table("activity")
     op.drop_index("idx_case_shares_username", table_name="case_shares")
     op.drop_table("case_shares")

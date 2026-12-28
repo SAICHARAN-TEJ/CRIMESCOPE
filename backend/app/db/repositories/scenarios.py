@@ -1,5 +1,5 @@
 """
-CrimeScope — Scenario repository (v4.4 §12).
+Markedline — Scenario repository (v4.4 §12).
 
 A failed create raises WriteFailed and is not repeated later, because nothing would
 answer it. A failed update_result is queued to be written again.

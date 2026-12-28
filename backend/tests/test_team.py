@@ -15,15 +15,21 @@ from app.core.licence import get_licence
 from app.db import repositories
 from app.db.models import Activity
 from app.db.session import SessionLocal
-from tests.test_api import client, person, register, seed  # noqa: F401  (client is a fixture)
+from tests.test_api import (  # noqa: F401  (client is a fixture)
+    PASSWORD,
+    client,
+    person,
+    register,
+    seed,
+    sign_in,
+)
 
 API = "/api/v1"
 
 
 @pytest.fixture
 def admin(client):  # noqa: F811
-    r = client.post(f"{API}/auth/token", json={"username": "admin", "password": "crimescope"})
-    return {"Authorization": f"Bearer {r.json()['access_token']}"}
+    return sign_in(client, "admin", "test-admin-password")
 
 
 async def change(statement):
@@ -84,23 +90,14 @@ def test_an_ended_licence_has_thirty_days_of_grace(licence):
     assert not get_licence().features
 
 
-def test_a_full_plan_takes_nobody_new_but_locks_nobody_out(client, licence):  # noqa: F811
+def test_a_full_plan_takes_nobody_new_but_locks_nobody_out(client, admin, licence):  # noqa: F811
     name, _ = register(client)
     licence("team", 1)
-    r = client.post(f"{API}/auth/register", json={"username": person(), "password": "correct-horse-battery"})
-    assert r.status_code == 402
-    r = client.post(f"{API}/auth/token", json={"username": name, "password": "correct-horse-battery"})
-    assert r.status_code == 200
+    assert client.post(f"{API}/team", headers=admin, json={"username": person()}).status_code == 402
+    sign_in(client, name, PASSWORD)
 
 
 # ── People ────────────────────────────────────────────────────────────────
-
-
-def test_signing_up_never_makes_an_administrator(client):  # noqa: F811
-    r = client.post(f"{API}/auth/register", json={
-        "username": person(), "password": "correct-horse-battery", "is_admin": True})
-    headers = {"Authorization": f"Bearer {r.json()['access_token']}"}
-    assert client.get(f"{API}/team", headers=headers).status_code == 403
 
 
 def test_a_removed_person_is_out_at_once_and_the_cases_stay(client, admin):  # noqa: F811
@@ -195,7 +192,7 @@ def test_activity_is_recorded_once_per_visit(client, admin):  # noqa: F811
     rows = client.get(f"{API}/team/activity", headers=admin).json()["rows"]
     assert [(r["actor"], r["action"]) for r in rows if r["actor"] != "admin"] == [
         ("(unknown)", "sign_in_failed"), (owner, "sign_in_failed"),
-        (owner, "case_opened"), (owner, "account_created"),
+        (owner, "case_opened"), (owner, "signed_in"),
     ]
     assert client.get(f"{API}/team/activity", headers=mine).status_code == 403
 

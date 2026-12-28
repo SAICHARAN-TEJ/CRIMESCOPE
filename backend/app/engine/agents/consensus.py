@@ -1,5 +1,5 @@
 """
-CrimeScope — several independent readers vote on what the evidence contains.
+Markedline — several independent readers vote on what the evidence contains.
 
 An entity is kept when enough different readers found it. Each reader has one vote
 per entity. Names must match exactly after normalising case, spacing and titles:

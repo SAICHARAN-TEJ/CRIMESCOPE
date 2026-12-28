@@ -1,5 +1,5 @@
 """
-CrimeScope — DB repository contract tests (L6, §12).
+Markedline — DB repository contract tests (L6, §12).
 
 Covers: §12 raise-on-failure create, degraded reads, §11 attempt fencing,
 H-18 atomic retry, §2 users (seed primitives), H-22 conversation binding,

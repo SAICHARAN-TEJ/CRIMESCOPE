@@ -1,4 +1,4 @@
-# CrimeScope — deployment script (Windows PowerShell 5.1+).
+# Markedline — deployment script (Windows PowerShell 5.1+).
 #
 #  1. Validates .env exists (never overwrites secrets)
 #  2. Builds images and starts the full stack
@@ -22,7 +22,7 @@ function Get-EnvOrDefault {
 }
 
 Write-Host ""
-Write-Host "===== CrimeScope deployment =====" -ForegroundColor Cyan
+Write-Host "===== Markedline deployment =====" -ForegroundColor Cyan
 Set-Location $Root
 
 # ── 1. .env validation ──────────────────────────────────────────────────
@@ -75,7 +75,7 @@ if (-not $ok) {
 }
 
 Write-Host ""
-Write-Host "CrimeScope deployed." -ForegroundColor Green
+Write-Host "Markedline deployed." -ForegroundColor Green
 Write-Host "  API:       http://localhost:${api}/api/v1/healthz"
 Write-Host "  Frontend:  http://localhost:${frontend}"
 Write-Host "  Neo4j:     http://localhost:7474"

@@ -142,7 +142,16 @@ export interface Team {
   problem: string
   seats: number
   features: string[]
-  people: { username: string; is_admin: boolean; cases: number }[]
+  people: { username: string; is_admin: boolean; cases: number; two_step: boolean }[]
+}
+
+export interface Account {
+  username: string
+  email: string | null
+  app: boolean
+  passkeys: { id: string; name: string; created: string }[]
+  codes_left: number
+  sessions: { id: string; seen: number; ip: string; device: string; how: string; here: boolean }[]
 }
 
 export interface Activity {

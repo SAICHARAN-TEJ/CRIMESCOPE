@@ -1,5 +1,5 @@
 """
-CrimeScope — background tasks.
+Markedline — background tasks.
 
   run_analysis / run_scenario  "pipeline" queue: waiting on the AI and databases
   process_evidence             "media" queue: heavy work on untrusted files

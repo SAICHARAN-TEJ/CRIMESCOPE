@@ -1,4 +1,4 @@
-"""CrimeScope — "what if" questions: experts judge a hypothesis against the evidence."""
+"""Markedline — "what if" questions: experts judge a hypothesis against the evidence."""
 
 from __future__ import annotations
 

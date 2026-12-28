@@ -1,5 +1,5 @@
 """
-CrimeScope — evidence file storage (MinIO or any S3-compatible service).
+Markedline — evidence file storage (MinIO or any S3-compatible service).
 
 Browsers upload straight to storage with a signed form. The form fixes the file's
 key, type and maximum size, and the storage server enforces all three.

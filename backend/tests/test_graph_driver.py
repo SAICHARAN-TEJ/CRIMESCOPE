@@ -1,5 +1,5 @@
 """
-CrimeScope — Neo4j driver hardening tests (L6, §8/§17).
+Markedline — Neo4j driver hardening tests (L6, §8/§17).
 
 Covers: label/rel-type allowlists, property sanitization caps (M-31),
 composite (job_id, id) MERGE keys, GraphUnavailable on disconnected

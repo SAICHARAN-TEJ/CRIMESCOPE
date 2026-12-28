@@ -1,4 +1,4 @@
-"""CrimeScope — evidence text repository."""
+"""Markedline — evidence text repository."""
 
 from __future__ import annotations
 

@@ -30,7 +30,10 @@ import DataMap from './DataMap.vue'
         <ul class="dots">
           <li>One door: only the HTTPS entrance can be reached from the network. Databases and file storage cannot.</li>
           <li>Each case belongs to one person. For everybody else it looks as if it did not exist, until the owner shares it.</li>
-          <li>Passwords are stored with bcrypt. A removed person is signed out at once, and guessing passwords is slowed down.</li>
+          <li>Everybody signs in with a passkey, or with a password and a code from an app. Codes work once.</li>
+          <li>Passwords are stored with Argon2id, and 46,000 known leaked ones are refused.</li>
+          <li>A copied session cookie ends the session. A removed person is signed out at once.</li>
+          <li>The app’s own database account cannot change tables or rewrite the activity log.</li>
           <li>Uploaded files are opened in a separate container that has no system privileges.</li>
           <li>Text inside the evidence is treated as data. An instruction hidden in a document is not followed as an order.</li>
           <li>Each file gets a SHA-256 fingerprint when it arrives, so a later change can be shown.</li>
@@ -52,6 +55,7 @@ import DataMap from './DataMap.vue'
       <div>
         <p>We hold no security certificate, and no outside firm has tested {{ BRAND }} yet. The source code is public, so your own specialists can read what it does before you install it.</p>
         <p>Disks are not encrypted by {{ BRAND }}. Use the disk encryption of your server, and encrypt backups.</p>
+        <p>Read the <a :href="`${SOURCE_URL}/blob/main/docs/SECURITY.md`">full security design</a> with its known limits.</p>
         <p>Found a weakness? <a :href="`${SOURCE_URL}/security/advisories/new`">Report it privately on GitHub</a>, please not in a public issue.</p>
       </div>
     </section>

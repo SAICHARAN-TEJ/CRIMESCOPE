@@ -27,10 +27,11 @@ import { BRAND, SOURCE_URL } from '@/brand'
         <h3>With local AI</h3>
         <pre class="term" tabindex="0">git clone {{ SOURCE_URL }}
 cd CRIMESCOPE
-scripts/install.sh --address evidence.example.com --ai local</pre>
+scripts/install.sh --address evidence.example.com \
+    --admin ana.berger --ai local</pre>
         <h3>With a cloud AI service</h3>
         <pre class="term" tabindex="0">scripts/install.sh --address evidence.example.com \
-    --ai cloud --ai-key-file openrouter-key.txt</pre>
+    --admin ana.berger --ai cloud --ai-key-file openrouter-key.txt</pre>
         <p>The script makes random passwords, writes them to <code>.env</code> and starts everything. It prints the address when it is ready. Running it again changes nothing that already works.</p>
       </div>
     </section>
@@ -66,7 +67,7 @@ scripts/install.sh</pre>
       <div>
         <p>With the Enterprise plan you receive one folder with all programs and the AI model, about 14 GB. Copy it to the server, check the fingerprints, and run the same script.</p>
         <pre class="term" tabindex="0">sha256sum -c SHA256SUMS
-scripts/install.sh --address 10.0.0.5 --ai local</pre>
+scripts/install.sh --address 10.0.0.5 --admin ana.berger --ai local</pre>
       </div>
     </section>
   </div>

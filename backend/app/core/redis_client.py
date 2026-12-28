@@ -1,5 +1,5 @@
 """
-CrimeScope — async Redis client.
+Markedline — async Redis client.
 
 Progress events are written to one Redis stream per case. A stream keeps its
 entries, so a browser that connects late or drops out resumes after the last id

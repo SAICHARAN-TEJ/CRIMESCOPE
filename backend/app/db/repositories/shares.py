@@ -1,4 +1,4 @@
-"""CrimeScope — who may open someone else's case."""
+"""Markedline — who may open someone else's case."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-# CrimeScope — the whole stack.
+# Markedline — the whole stack.
 #
 # Open to the network: the website (FRONTEND_PORT) and evidence uploads (9000).
 # Everything else answers only on this computer.
@@ -7,8 +7,13 @@ x-backend: &backend
   build: ./backend
   image: crimescope-backend
   env_file: .env
-  environment:
-    DATABASE_URL: "${DATABASE_URL:-postgresql+asyncpg://${POSTGRES_USER:-crimescope}:${POSTGRES_PASSWORD:-crimescope}@postgres:5432/${POSTGRES_DB:-crimescope}}"
+  environment: &app-env
+    # The app's own account. It cannot change tables, or rows of the activity log.
+    DATABASE_URL: &app-db "postgresql+asyncpg://crimescope_app:${APP_DB_PASSWORD:-crimescope-app}@postgres:5432/${POSTGRES_DB:-crimescope}"
+    REDIS_URL: "redis://:${REDIS_PASSWORD:-crimescope}@redis:6379/0"
+    NEO4J_URI: "${NEO4J_URI:-bolt://neo4j:7687}"
+    MIGRATIONS: elsewhere
+    POSTGRES_PASSWORD: ""  # the owner's, only for the migrate container
   # Reaches an AI model running on this computer (LLM_BASE_URL in .env.example).
   extra_hosts: ["host.docker.internal:host-gateway"]
   restart: unless-stopped
@@ -16,6 +21,18 @@ x-backend: &backend
   cap_drop: [ALL]
 
 services:
+  # Prepares the tables as the owner of the database, then ends.
+  migrate:
+    <<: *backend
+    command: migrate
+    restart: on-failure:5
+    environment:
+      <<: *app-env
+      DATABASE_URL: "postgresql+asyncpg://${POSTGRES_USER:-crimescope}:${POSTGRES_PASSWORD:-crimescope}@postgres:5432/${POSTGRES_DB:-crimescope}"
+      APP_DATABASE_URL: *app-db
+    depends_on:
+      postgres: { condition: service_healthy }
+
   api:
     <<: *backend
     ports:
@@ -25,6 +42,7 @@ services:
       neo4j: { condition: service_healthy }
       minio: { condition: service_healthy }
       postgres: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
     stop_grace_period: 30s
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8000/api/v1/healthz"]
@@ -100,7 +118,12 @@ services:
     image: redis:7-alpine
     ports:
       - "127.0.0.1:6379:6379"
-    command: redis-server --maxmemory 512mb --maxmemory-policy noeviction --appendonly yes
+    environment:
+      REDISCLI_AUTH: "${REDIS_PASSWORD:-crimescope}"
+    # The password goes in through a file, so it is not in the list of processes.
+    command: >-
+      sh -c 'printf "requirepass %s\n" "$$REDISCLI_AUTH" > /tmp/auth.conf &&
+      exec redis-server /tmp/auth.conf --maxmemory 512mb --maxmemory-policy noeviction --appendonly yes'
     volumes:
       - redis_data:/data
     healthcheck:

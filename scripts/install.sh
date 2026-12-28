@@ -1,21 +1,22 @@
 #!/usr/bin/env bash
-# Installs CrimeScope on a Linux server with Docker.
+# Installs Markedline on a Linux server with Docker.
 #
-#   scripts/install.sh --address evidence.example.com --ai local
-#   scripts/install.sh --address 10.0.0.5 --ai cloud --ai-key-file key.txt
+#   scripts/install.sh --address evidence.example.com --admin ana.berger --ai local
+#   scripts/install.sh --address 10.0.0.5 --admin ana.berger --ai cloud --ai-key-file key.txt
 #
 #   --address     name or IP address that people type in the browser
 #   --ai local    the AI runs here and nothing can leave (NVIDIA card, 8 GB or more)
 #   --ai cloud    evidence text goes to the AI service of your choice (OpenRouter key)
 #   --tls         internal (default), an e-mail address for Let's Encrypt, or
 #                 "/certs/site.crt /certs/site.key" for your own files in ./certs
+#   --admin       name of the first administrator, for example ana.berger
 #   --prepare     only write .env, so you can read it before anything starts
 #
 # Safe to run again: an existing .env is kept.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-address="" ai="" key="" tls="internal" prepare=""
+address="" ai="" key="" tls="internal" prepare="" admin_name=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --address) address="$2"; shift 2 ;;
@@ -23,7 +24,8 @@ while [ $# -gt 0 ]; do
         --ai-key-file) key="$(tr -d '[:space:]' < "$2")"; shift 2 ;;
         --tls) tls="$2"; shift 2 ;;
         --prepare) prepare=1; shift ;;
-        *) sed -n '2,16p' "$0"; exit 1 ;;
+        --admin) admin_name="$2"; shift 2 ;;
+        *) sed -n '2,17p' "$0"; exit 1 ;;
     esac
 done
 
@@ -35,6 +37,8 @@ if [ ! -f .env ]; then
     [[ "$address" =~ ^[A-Za-z0-9.-]+$ ]] || fail "--address is missing or not a plain name or IP address"
     [ "$ai" = local ] || [ "$ai" = cloud ] || fail "--ai must be local or cloud"
     [ "$ai" = local ] || [ -n "$key" ] || fail "--ai cloud needs --ai-key-file with an OpenRouter key"
+    [[ "$admin_name" =~ ^[a-z0-9][a-z0-9_.-]{2,31}$ ]] || fail "--admin is missing: a name for the first administrator, small letters and digits"
+    [[ "$admin_name" != admin && "$admin_name" != root ]] || fail "--admin: choose a name that attackers do not try first"
     random() { openssl rand -hex "$1"; }
     pg="$(random 24)" admin="$(random 9)"
     files="docker-compose.yml:docker-compose.server.yml"
@@ -53,7 +57,10 @@ if [ ! -f .env ]; then
         echo "MINIO_ENDPOINT_PUBLIC=$address"
         echo "MINIO_PUBLIC_SECURE=true"
         echo "JWT_SECRET=$(random 32)"
-        echo "ADMIN_USERNAME=admin"
+        echo "DATA_KEY=$(random 32)"
+        echo "APP_DB_PASSWORD=$(random 24)"
+        echo "REDIS_PASSWORD=$(random 24)"
+        echo "ADMIN_USERNAME=$admin_name"
         echo "ADMIN_PASSWORD=$admin"
         echo "POSTGRES_PASSWORD=$pg"
         echo "NEO4J_PASSWORD=$(random 24)"
@@ -112,6 +119,6 @@ docker compose up -d --wait --wait-timeout 600 "${how[@]}" || fail "Not everythi
 address="$(sed -n 's/^SITE_ADDRESS=//p' .env)"
 echo
 echo "Ready: https://$address"
-echo "Sign in as admin with the ADMIN_PASSWORD in .env, then change the password."
+echo "Sign in as $(sed -n 's/^ADMIN_USERNAME=//p' .env) with the ADMIN_PASSWORD in .env. You set up a second step at once."
 grep -q '^TLS=internal' .env && echo "Browsers warn once about the certificate made here. To stop that, use --tls or trust Caddy's root certificate."
 exit 0

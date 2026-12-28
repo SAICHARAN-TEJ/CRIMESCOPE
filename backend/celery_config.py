@@ -1,4 +1,4 @@
-"""CrimeScope — Celery configuration (Redis broker and results)."""
+"""Markedline — Celery configuration (Redis broker and results)."""
 
 from __future__ import annotations
 

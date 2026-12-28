@@ -1,5 +1,5 @@
 """
-CrimeScope — evidence text helpers.
+Markedline — evidence text helpers.
 
 Evidence wording is never changed: only control characters are removed. Each
 chunk starts with a "[Source: file, page 3]" line so every quote can be traced.

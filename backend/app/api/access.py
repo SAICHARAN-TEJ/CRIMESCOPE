@@ -1,4 +1,4 @@
-"""CrimeScope — who may open a case, and what is written to the activity log."""
+"""Markedline — who may open a case, and what is written to the activity log."""
 
 from __future__ import annotations
 

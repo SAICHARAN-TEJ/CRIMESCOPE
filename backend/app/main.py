@@ -1,4 +1,4 @@
-"""CrimeScope — API entry point. Start: uvicorn app.main:app"""
+"""Markedline — API entry point. Start: uvicorn app.main:app"""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 from redis.exceptions import RedisError
 from starlette.datastructures import MutableHeaders
 
+from app.api.account import router as account_router
 from app.api.auth import router as auth_router
 from app.api.router import router as api_router
 from app.api.team import router as team_router
@@ -58,7 +59,7 @@ async def lifespan(_: FastAPI):
     await asyncio.to_thread(get_minio().connect)
     db_dlq.start_dlq_worker()
     maintenance = asyncio.create_task(_maintenance())
-    logger.info("CrimeScope API %s ready", VERSION)
+    logger.info("Markedline API %s ready", VERSION)
     yield
     maintenance.cancel()
     with contextlib.suppress(asyncio.CancelledError):
@@ -70,7 +71,7 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(
-    title="CrimeScope API",
+    title="Markedline API",
     version=VERSION,
     lifespan=lifespan,
     # The interactive docs are a development tool.
@@ -89,6 +90,9 @@ class SecurityHeaders:
     async def __call__(self, scope, receive, send) -> None:
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
+        if "\x00" in scope["path"] or b"%00" in scope["query_string"]:
+            refuse = JSONResponse({"detail": "Not found"}, status_code=404)
+            return await refuse(scope, receive, send)
 
         async def send_with_headers(message) -> None:
             if message["type"] == "http.response.start":
@@ -124,7 +128,14 @@ async def database_unavailable(_: Request, exc: WriteFailed) -> JSONResponse:
     return JSONResponse({"detail": "The database is unavailable for a moment"}, status_code=503)
 
 
+@app.exception_handler(RedisError)
+async def store_unavailable(_: Request, exc: RedisError) -> JSONResponse:
+    logger.warning("Redis request failed: %s", type(exc).__name__)
+    return JSONResponse({"detail": "Sign-in is unavailable for a moment. Try again shortly"}, status_code=503)
+
+
 app.include_router(auth_router, prefix="/api/v1")
+app.include_router(account_router, prefix="/api/v1")
 app.include_router(team_router, prefix="/api/v1")
 app.include_router(api_router, prefix="/api/v1")
 app.include_router(ws_router)

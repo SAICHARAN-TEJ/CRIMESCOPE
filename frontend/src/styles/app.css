@@ -1,58 +1,60 @@
-/* CrimeScope design system.
-   Neutral surfaces, system type, one blue for actions. Yellow means exactly one
-   thing: these words are quoted from the evidence. */
+@import "@fontsource-variable/public-sans/wght.css";
+@import "@fontsource-variable/besley/wght.css";
+
+/* Design system. White paper and navy ink. Public Sans, made for official websites, is for
+   reading and working. Besley, a Clarendon like the ones on old court forms, is for headlines
+   of the website. Yellow means exactly one thing: these words are quoted from the evidence. */
 
 :root {
   color-scheme: light dark;
 
   --bg: #ffffff;
-  --bg-soft: #f5f5f7;
+  --bg-soft: #f2f5f9;
   --bg-raised: #ffffff;
-  --bg-press: #e8e8ed;
-  --ink: #1d1d1f;
-  --ink-2: #5f5f64;
-  --line: #dcdce1;
-  --blue: #0066cc;
-  --blue-fill: #0066cc;
-  --blue-soft: #e8f1fb;
+  --bg-press: #e3e9f1;
+  --ink: #101b2d;
+  --ink-2: #4d5b71;
+  --line: #d3dbe6;
+  --blue: #1b4dc1;
+  --blue-fill: #14305f;
+  --blue-soft: #e7eefb;
   --mark: #ffe466;
   --red: #b3261e;
   --red-soft: #fcebea;
-  --green: #1d7a36;
+  --green: #11724a;
   --amber: #8a5a00;
   --amber-soft: #fdf3dc;
-  --shadow: 0 0 0 0.5px rgb(0 0 0 / 0.08), 0 12px 32px rgb(0 0 0 / 0.1);
+  --shadow: 0 0 0 1px rgb(16 27 45 / 0.07), 0 14px 34px rgb(16 27 45 / 0.12);
 
-  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI",
-    system-ui, "Helvetica Neue", Arial, sans-serif;
-  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI Variable Display",
-    "Segoe UI", system-ui, "Helvetica Neue", Arial, sans-serif;
+  --font: "Public Sans Variable", system-ui, "Segoe UI", Arial, sans-serif;
+  --font-display: var(--font);
+  --font-head: "Besley Variable", Georgia, serif;
 
-  --r-s: 8px;
-  --r-m: 12px;
-  --r-l: 20px;
+  --r-s: 6px;
+  --r-m: 9px;
+  --r-l: 14px;
   --ease: cubic-bezier(0.25, 0.1, 0.25, 1);
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #000000;
-    --bg-soft: #1c1c1e;
-    --bg-raised: #1c1c1e;
-    --bg-press: #2c2c2e;
-    --ink: #f5f5f7;
-    --ink-2: #a1a1a6;
-    --line: #38383a;
-    --blue: #4da3ff;
-    --blue-fill: #0071e3;
-    --blue-soft: #0f2a47;
+    --bg: #0c1422;
+    --bg-soft: #142034;
+    --bg-raised: #142034;
+    --bg-press: #22314a;
+    --ink: #edf2fa;
+    --ink-2: #a3b3ca;
+    --line: #2a3a54;
+    --blue: #8fb4ff;
+    --blue-fill: #2f62d6;
+    --blue-soft: #18294a;
     --mark: #6b5900;
     --red: #ff8a80;
     --red-soft: #3a1512;
-    --green: #63d483;
+    --green: #63d49a;
     --amber: #f2c14e;
     --amber-soft: #33270a;
-    --shadow: 0 0 0 0.5px rgb(255 255 255 / 0.14), 0 12px 32px rgb(0 0 0 / 0.6);
+    --shadow: 0 0 0 1px rgb(255 255 255 / 0.1), 0 14px 34px rgb(0 0 0 / 0.55);
   }
 }
 
@@ -82,6 +84,8 @@ button { cursor: pointer; }
 [tabindex="-1"]:focus { outline: none; }
 mark { background: var(--mark); color: inherit; border-radius: 3px; padding: 0.08em 0.12em; margin: 0 -0.12em; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
 
+.check { display: flex; align-items: center; gap: 0.55rem; }
+.check input { width: 1.1rem; height: 1.1rem; flex: none; accent-color: var(--blue); }
 .soft { color: var(--ink-2); }
 .small { font-size: 0.875rem; line-height: 1.45; }
 .num { font-variant-numeric: tabular-nums; }
@@ -94,7 +98,7 @@ mark { background: var(--mark); color: inherit; border-radius: 3px; padding: 0.0
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 0.45rem;
   min-height: 2.5rem; padding: 0 1.1rem;
-  border: 0; border-radius: 999px;
+  border: 0; border-radius: var(--r-m);
   background: var(--bg-press); color: var(--ink);
   font-size: 0.9375rem; font-weight: 500; white-space: nowrap;
   transition: background 0.15s var(--ease), opacity 0.15s var(--ease);

@@ -1,5 +1,5 @@
 """
-CrimeScope — turn one evidence file into text.
+Markedline — turn one evidence file into text.
 
 The file's own bytes decide its type; the name and declared type are only claims.
 Runs in the media worker, because the inputs are untrusted and the work is heavy.

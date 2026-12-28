@@ -1,5 +1,5 @@
 """
-CrimeScope v4.0 — Unit Tests for Pydantic Schemas.
+Markedline v4.0 — Unit Tests for Pydantic Schemas.
 
 Validates all event models, API request/response models, and enum values.
 """

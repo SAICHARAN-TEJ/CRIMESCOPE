@@ -1,5 +1,5 @@
 """
-CrimeScope — Async SQLAlchemy engine and session factory (Postgres via asyncpg).
+Markedline — Async SQLAlchemy engine and session factory (Postgres via asyncpg).
 
 Connection pool sized to match the existing worker concurrency limits.
 """

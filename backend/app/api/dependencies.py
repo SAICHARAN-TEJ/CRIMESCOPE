@@ -1,4 +1,4 @@
-"""CrimeScope — shared request dependencies."""
+"""Markedline — shared request dependencies."""
 
 from __future__ import annotations
 

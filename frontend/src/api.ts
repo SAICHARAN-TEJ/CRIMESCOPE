@@ -1,23 +1,36 @@
-/** Talks to the CrimeScope API. The access token lives in memory only. */
+/** Talks to the Markedline API. The access token lives in memory only. */
 import { ref } from 'vue'
 import { API_BASE_URL } from '@/config'
 import { watchCase } from '@/live'
-import type { Activity, CaseSource, Team } from '@/types'
+import type { Account, Activity, CaseSource, Team } from '@/types'
 
 export class ApiError extends Error {
-  constructor(message: string, readonly status: number) {
+  constructor(message: string, readonly status: number, readonly code = '') {
     super(message)
   }
 }
 
-interface Token { access_token: string; expires_in: number }
+/** Set while a change waits for the person to sign in again. */
+export const confirming = ref<{ done: () => void; cancel: () => void } | null>(null)
+
+/** The answer to each step of a sign-in: finished, or what comes next. */
+export interface Step {
+  next: 'done' | 'second_step' | 'set_up'
+  access_token: string
+  ticket: string
+  ways: ('app' | 'passkey' | 'recovery')[]
+  recovery_codes: string[]
+}
+export interface SignInRules { signup: boolean; mail: boolean; two_step_required: boolean; passkeys: boolean; min_password: number }
 
 let token = ''
 let refreshing: Promise<boolean> | null = null
 
 export const account = ref<{ username: string; isAdmin: boolean } | null>(null)
 
-function useToken(t: Token) {
+/** Takes the access token of a finished sign-in. */
+export function enter(t: Step) {
+  if (!t.access_token) return
   token = t.access_token
   const part = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')
   const claims = JSON.parse(atob(part))
@@ -49,14 +62,15 @@ async function send<T>(method: string, path: string, body?: unknown): Promise<T>
   if (response.ok && data !== null) return data
   const detail = data?.detail
   if (Array.isArray(detail)) throw new ApiError(detail[0]?.msg ?? 'Some fields are not valid.', response.status)
+  if (detail?.code) throw new ApiError(detail.message, response.status, detail.code)
   // A page instead of an answer means there is no API at this address.
   throw new ApiError(typeof detail === 'string' ? detail : 'The service is not available right now.', response.status)
 }
 
 /** Uses the session cookie to get a new access token. Many callers share one request. */
 export function resume(): Promise<boolean> {
-  refreshing ??= send<Token>('POST', '/auth/refresh')
-    .then((t) => { useToken(t); return true })
+  refreshing ??= send<Step>('POST', '/auth/refresh')
+    .then((t) => { enter(t); return true })
     .catch((e) => {
       if (e instanceof ApiError && e.status === 401) forget()
       return false
@@ -70,31 +84,64 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
     return await send<T>(method, path, body)
   } catch (e) {
     if (e instanceof ApiError && e.status === 401 && (await resume())) return send<T>(method, path, body)
+    if (e instanceof ApiError && e.code === 'sign_in_again') {
+      await new Promise<void>((done, cancel) => {
+        confirming.value = { done, cancel: () => cancel(new ApiError('Nothing was changed.', 0)) }
+      }).finally(() => { confirming.value = null })
+      return send<T>(method, path, body)
+    }
     throw e
   }
 }
 
+const post = <T>(path: string, body: unknown = {}) => send<T>('POST', path, body)
+
 export const auth = {
-  config: () => send<{ signup: boolean }>('GET', '/auth/config'),
-  async signIn(username: string, password: string) {
-    useToken(await send<Token>('POST', '/auth/token', { username, password }))
-  },
-  async signUp(username: string, password: string) {
-    useToken(await send<Token>('POST', '/auth/register', { username, password }))
-  },
+  rules: () => send<SignInRules>('GET', '/auth/config'),
+  password: (username: string, password: string) => post<Step>('/auth/token', { username, password }),
+  app: (ticket: string, code: string) => post<Step>('/auth/second-step/app', { ticket, code }),
+  recovery: (ticket: string, code: string) => post<Step>('/auth/second-step/recovery', { ticket, code }),
+  passkeyOptions: () => post<{ setup: string; options: any }>('/auth/passkey/options'),
+  passkey: (setup: string, credential: unknown) => post<Step>('/auth/passkey', { setup, credential }),
+  signUp: (email: string) => post<{ request: string }>('/auth/signup', { email }),
+  signUpCode: (request: string, code: string) => post<{ ticket: string }>('/auth/signup/verify', { request, code }),
+  finishSignUp: (ticket: string, username: string, password: string) => post<Step>('/auth/signup/finish', { ticket, username, password }),
+  forgot: (email: string) => post<{ request: string }>('/auth/password/forgot', { email }),
+  resetCode: (request: string, code: string) => post<{ ticket: string }>('/auth/password/verify', { request, code }),
+  reset: (ticket: string, password: string) => post<Step>('/auth/password/reset', { ticket, password }),
+  activate: (ticket: string, password: string) => post<Step>('/auth/activate', { ticket, password }),
   async signOut() {
-    await send('POST', '/auth/logout')
+    await post('/auth/logout')
     forget()
   },
   async changePassword(current_password: string, new_password: string) {
-    useToken(await call<Token>('POST', '/auth/password', { current_password, new_password }))
+    enter(await call<Step>('POST', '/auth/password', { current_password, new_password }))
   },
-  addPerson: (username: string, password: string, is_admin: boolean) =>
-    call('POST', '/auth/users', { username, password, is_admin }),
+}
+
+/** With a ticket: the first second step, during a sign-in. Without: for somebody signed in. */
+const setUp = <T>(ticket: string | undefined, path: string, body: object = {}) =>
+  ticket ? post<T>(path, { ...body, ticket }) : call<T>('POST', path, body)
+
+export const me = {
+  get: () => call<Account>('GET', '/account'),
+  startApp: (ticket?: string) => setUp<{ setup: string; secret: string; picture: string }>(ticket, '/account/app/start'),
+  confirmApp: (setup: string, code: string, ticket?: string) => setUp<Step>(ticket, '/account/app/confirm', { setup, code }),
+  removeApp: () => call('DELETE', '/account/app'),
+  startPasskey: (ticket?: string) => setUp<{ setup: string; options: any }>(ticket, '/account/passkeys/start'),
+  addPasskey: (setup: string, credential: unknown, name: string, ticket?: string) => setUp<Step>(ticket, '/account/passkeys', { setup, credential, name }),
+  removePasskey: (id: string) => call('DELETE', `/account/passkeys/${encodeURIComponent(id)}`),
+  newCodes: async () => (await call<{ recovery_codes: string[] }>('POST', '/account/recovery-codes')).recovery_codes,
+  endSession: (id: string) => call('DELETE', `/account/sessions/${id}`),
+  endOthers: () => call('DELETE', '/account/sessions'),
+  email: (email: string) => call<{ request: string }>('POST', '/account/email', { email }),
+  emailCode: (request: string, code: string) => call('POST', '/account/email/verify', { request, code }),
 }
 
 export const team = {
   get: () => call<Team>('GET', '/team'),
+  add: (username: string, is_admin: boolean) => call<{ code: string }>('POST', '/team', { username, is_admin }),
+  reset: (username: string) => call<{ code: string }>('POST', `/team/${encodeURIComponent(username)}/reset`),
   remove: (username: string) => call('DELETE', `/team/${encodeURIComponent(username)}`),
   activity: async (before?: number) =>
     (await call<{ rows: Activity[] }>('GET', `/team/activity${before ? `?before=${before}` : ''}`)).rows,
@@ -109,6 +156,7 @@ async function save(path: string, name: string) {
   if (response?.status === 401 && (await resume())) response = await get().catch(() => null)
   if (!response?.ok) {
     const detail = (await response?.json().catch(() => null))?.detail
+    if (detail?.code) throw new ApiError(detail.message, 403, detail.code)
     throw new ApiError(typeof detail === 'string' ? detail : 'The file could not be downloaded.', response?.status ?? 0)
   }
   const link = document.createElement('a')
